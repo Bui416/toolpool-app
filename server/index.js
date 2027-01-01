@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const express = require('express');
 const { BlobServiceClient } = require('@azure/storage-blob');
 
-const { STORAGE_CONNECTION, APP_KEY, REVIEW_PASSWORD, GITHUB_MODELS_TOKEN: MODELS_TOKEN, AI_MODEL = 'openai/gpt-4.1', MODELS_URL = 'https://models.github.ai/inference/chat/completions', PORT = 8080 } = process.env;
+const { STORAGE_CONNECTION, APP_KEY, REVIEW_PASSWORD, AZURE_OPENAI_ENDPOINT, AZURE_OPENAI_KEY, AZURE_OPENAI_DEPLOYMENT, PORT = 8080 } = process.env;
 const MAX_PHOTOS = 6;
 const MAX_PHOTO_BYTES = 6 * 1024 * 1024;
 const MAX_PER_HOUR = 40;
@@ -115,20 +115,20 @@ Return at most ${MAX_AI_TOOLS} tools. Reply with JSON only, in this shape: {"too
 // Photos sent here are analysed and discarded; nothing is written to storage.
 app.post('/api/identify', async (req, res) => {
   if (!same(req.get('x-toolpool-key'), APP_KEY)) return res.status(401).json({ error: 'Not allowed' });
-  if (!MODELS_TOKEN) return res.status(503).json({ error: 'AI is not set up' });
+  if (!AZURE_OPENAI_KEY || !AZURE_OPENAI_ENDPOINT || !AZURE_OPENAI_DEPLOYMENT) return res.status(503).json({ error: 'AI is not set up' });
   if (aiLimited(req.ip)) return res.status(429).json({ error: 'Too many requests today' });
   const b = req.body ?? {};
   if (b.consent !== true) return res.status(400).json({ error: 'Consent is required' });
   const buf = Buffer.from(typeof b.photo === 'string' ? b.photo : '', 'base64');
   if (imageType(buf) !== 'image/jpeg' || buf.length > MAX_AI_PHOTO_BYTES) return res.status(400).json({ error: 'Send a JPEG under 4 MB' });
   try {
-    const upstream = await fetch(MODELS_URL, {
+    const base = AZURE_OPENAI_ENDPOINT.endsWith('/') ? AZURE_OPENAI_ENDPOINT : `${AZURE_OPENAI_ENDPOINT}/`;
+    const upstream = await fetch(`${base}openai/deployments/${encodeURIComponent(AZURE_OPENAI_DEPLOYMENT)}/chat/completions?api-version=2024-10-21`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${MODELS_TOKEN}`, 'Content-Type': 'application/json' },
+      headers: { 'api-key': AZURE_OPENAI_KEY, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        model: AI_MODEL,
-        temperature: 0,
-        max_tokens: 1500,
+        max_completion_tokens: 4000,
+        reasoning_effort: 'minimal',
         response_format: { type: 'json_object' },
         messages: [
           { role: 'system', content: IDENTIFY_PROMPT },

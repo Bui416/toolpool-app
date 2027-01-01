@@ -271,7 +271,7 @@ function SplitPhoto({ locations, onAddLocation, onDone, onCancel }: { locations:
     setBoxes(placed)
     Alert.alert('Check the boxes', `The AI found ${placed.length} ${placed.length === 1 ? 'tool' : 'tools'}. Check that each box sits on one tool. Use Undo or Clear to fix them, and draw any it missed.`)
   }
-  const askFind = () => Alert.alert('Let AI look at this photo?', 'This sends the photo over an encrypted connection to the ToolPool server, which asks an AI service (GitHub Models) to find the tools in it and suggest their names. The photo is not kept. You can cancel and draw the boxes yourself instead.', [
+  const askFind = () => Alert.alert('Let AI look at this photo?', 'This sends the photo over an encrypted connection to the ToolPool server, which asks an AI service (Microsoft Azure OpenAI) to find the tools in it and suggest their names. The photo is not kept. You can cancel and draw the boxes yourself instead.', [
     { text: 'Cancel', style: 'cancel' },
     { text: 'Send photo', onPress: () => void find() },
   ])
