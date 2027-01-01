@@ -5,9 +5,9 @@ import appConfig from './app.json'
 import React, { useEffect, useRef, useState } from 'react'
 import { Alert, Image, Linking, Platform, Pressable, ScrollView, Share, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View } from 'react-native'
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
-import { addBox, addLocation, addPhotos, areaOptions, boxFromDrag, canAct, categories, cropRect, day, filterTools, fitPhoto, inviteMessage, inviteUrl, MAX_PHOTOS, MAX_SPLIT, newLoan, removeLocation, saveBatch, saveTool, validateInvite, validateMyName, validatePickedPhoto, wantsReview, type BorrowRequest, type Box, type Category, type Invitation, type Location, type Point, type Status, type Tool } from './rules'
+import { addBox, addLocation, addPhotos, areaOptions, boxFromDrag, canAct, categories, cropRect, day, filterTools, fitPhoto, inviteMessage, inviteUrl, MAX_PHOTOS, MAX_SPLIT, newLoan, removeLocation, saveBatch, saveTool, suggestionBoxes, validateInvite, validateMyName, validatePickedPhoto, wantsReview, type BorrowRequest, type Box, type Category, type Hint, type Invitation, type Location, type Point, type Status, type Tool } from './rules'
 import { keepPhotos, loadSaved, saveAll } from './storage'
-import { sendForReview } from './submit'
+import { identifyTools, sendForReview } from './submit'
 
 const green = '#183f31'
 const accent = '#246447'
@@ -106,13 +106,13 @@ function ToolPool() {
     if (result.error) return Alert.alert('Cannot remove location', result.error)
     Alert.alert('Remove location?', `Remove ${place.name}?`, [{ text: 'Cancel', style: 'cancel' }, { text: 'Remove', style: 'destructive', onPress: () => setLocations(result.locations) }])
   }
-  const saveSplit = (items: { name: string; photo: string }[], location: string) => {
+  const saveSplit = (items: { name: string; photo: string; hint?: Hint }[], location: string) => {
     const kept = items.map(i => ({ ...i, photo: keepPhotos([i.photo])[0] }))
     const result = saveBatch(tools, kept, me, id(), location, locations)
     if (result.error) return Alert.alert('Cannot add these tools', result.error)
     setTools(result.tools)
     navigate('My Tools')
-    if (wantsReview(share)) kept.forEach(i => { sendForReview({ ...emptyTool(me), name: i.name, photos: [i.photo], location }, me) })
+    if (wantsReview(share)) kept.forEach(i => { sendForReview({ ...emptyTool(me), ...i.hint, name: i.name, photos: [i.photo], location }, me) })
     Alert.alert('Added to your shed', `${kept.length} ${kept.length === 1 ? 'tool is' : 'tools are'} now in your shed. Open any of them to add brand, model and more.`)
   }
   const save = (item: Tool) => {
@@ -241,7 +241,7 @@ async function pickOne(camera: boolean): Promise<Picked | null> {
   }
 }
 
-function SplitPhoto({ locations, onAddLocation, onDone, onCancel }: { locations: Location[]; onAddLocation: (name: string) => { name: string; error: string }; onDone: (items: { name: string; photo: string }[], location: string) => void; onCancel: () => void }) {
+function SplitPhoto({ locations, onAddLocation, onDone, onCancel }: { locations: Location[]; onAddLocation: (name: string) => { name: string; error: string }; onDone: (items: { name: string; photo: string; hint?: Hint }[], location: string) => void; onCancel: () => void }) {
   const { width: screen } = useWindowDimensions()
   const [photo, setPhoto] = useState<Picked | null>(null)
   const [boxes, setBoxes] = useState<Box[]>([])
@@ -249,6 +249,8 @@ function SplitPhoto({ locations, onAddLocation, onDone, onCancel }: { locations:
   const dragRef = useRef<{ a: Point; b: Point } | null>(null)
   const [crops, setCrops] = useState<string[] | null>(null)
   const [names, setNames] = useState<string[]>([])
+  const [hints, setHints] = useState<(Hint | undefined)[]>([])
+  const [finding, setFinding] = useState(false)
   const [location, setLocation] = useState(locations[0]?.name ?? '')
   const [place, setPlace] = useState('')
   const [busy, setBusy] = useState(false)
@@ -256,8 +258,23 @@ function SplitPhoto({ locations, onAddLocation, onDone, onCancel }: { locations:
   const point = (e: { nativeEvent: { locationX: number; locationY: number } }): Point => ({ x: e.nativeEvent.locationX, y: e.nativeEvent.locationY })
   const choose = async (camera: boolean) => {
     const picked = await pickOne(camera)
-    if (picked) { setPhoto(picked); setBoxes([]); setCrops(null); setNames([]) }
+    if (picked) { setPhoto(picked); setBoxes([]); setCrops(null); setNames([]); setHints([]) }
   }
+  const find = async () => {
+    if (!photo) return
+    setFinding(true)
+    const found = await identifyTools(photo.uri)
+    setFinding(false)
+    if (!found) return Alert.alert('Could not look at the photo', 'Check your connection and try again, or draw the boxes yourself.')
+    const placed = suggestionBoxes(found, shown)
+    if (!placed.length) return Alert.alert('No tools found', 'The AI did not spot any tools. Draw the boxes yourself.')
+    setBoxes(placed)
+    Alert.alert('Check the boxes', `The AI found ${placed.length} ${placed.length === 1 ? 'tool' : 'tools'}. Check that each box sits on one tool. Use Undo or Clear to fix them, and draw any it missed.`)
+  }
+  const askFind = () => Alert.alert('Let AI look at this photo?', 'This sends the photo over an encrypted connection to the ToolPool server, which asks an AI service (GitHub Models) to find the tools in it and suggest their names. The photo is not kept. You can cancel and draw the boxes yourself instead.', [
+    { text: 'Cancel', style: 'cancel' },
+    { text: 'Send photo', onPress: () => void find() },
+  ])
   const crop = async () => {
     if (!photo) return
     setBusy(true)
@@ -267,16 +284,17 @@ function SplitPhoto({ locations, onAddLocation, onDone, onCancel }: { locations:
         const result = await manipulateAsync(photo.uri, [{ crop: cropRect(box, shown, photo) }], { compress: 0.85, format: SaveFormat.JPEG })
         made.push(result.uri)
       }
-      setCrops(made); setNames(made.map(() => ''))
+      setCrops(made); setNames(boxes.map(b => b.hint?.name ?? '')); setHints(boxes.map(b => b.hint))
     } catch (error) {
       Alert.alert('Could not crop the photo', error instanceof Error ? error.message : 'Please try again.')
     }
     setBusy(false)
   }
-  if (!photo) return <View style={styles.panel}><Text style={styles.sectionTitle}>Start with one photo</Text><Text style={styles.body}>Take or choose a photo with several tools in it. Next you draw a box around each tool, and ToolPool makes a separate entry with its own cropped photo for every box (up to {MAX_SPLIT}). Everything stays on this phone.</Text><Button title="Take a photo" onPress={() => void choose(true)}/><Button title="Choose from library" secondary onPress={() => void choose(false)}/><Button title="Cancel" secondary onPress={onCancel}/></View>
+  if (!photo) return <View style={styles.panel}><Text style={styles.sectionTitle}>Start with one photo</Text><Text style={styles.body}>Take or choose a photo with several tools in it. Next ToolPool makes a separate entry with its own cropped photo for every tool (up to {MAX_SPLIT}). You can draw a box around each tool yourself, or choose to let an AI find them for you. Nothing leaves this phone unless you choose the AI option.</Text><Button title="Take a photo" onPress={() => void choose(true)}/><Button title="Choose from library" secondary onPress={() => void choose(false)}/><Button title="Cancel" secondary onPress={onCancel}/></View>
   if (!crops) return <View style={styles.panel}>
     <Text style={styles.sectionTitle}>Draw a box around each tool</Text>
-    <Text style={styles.body}>Drag your finger on the photo from one corner of a tool to the opposite corner. Draw one box per tool. {boxes.length ? `${boxes.length} of ${MAX_SPLIT} drawn.` : ''}</Text>
+    <Text style={styles.body}>Drag your finger on the photo from one corner of a tool to the opposite corner. Draw one box per tool, or let the AI find them. {boxes.length ? `${boxes.length} of ${MAX_SPLIT} drawn.` : ''}</Text>
+    <Button title={finding ? 'Looking at the photo…' : 'Find the tools for me (AI)'} disabled={finding || busy} onPress={askFind}/>
     <View accessibilityLabel="Photo. Drag to draw a box around each tool." style={[styles.splitArea, { width: shown.width, height: shown.height }]}
       onStartShouldSetResponder={() => true} onMoveShouldSetResponder={() => true} onResponderTerminationRequest={() => false}
       onResponderGrant={e => { const p = point(e); dragRef.current = { a: p, b: p }; setDrag(dragRef.current) }}
@@ -294,12 +312,12 @@ function SplitPhoto({ locations, onAddLocation, onDone, onCancel }: { locations:
   return <View style={styles.panel}>
     <Text style={styles.sectionTitle}>Name your tools</Text>
     <Text style={styles.body}>Each tool gets its own cropped photo. Give every one a name. You can add brand, model and more later by opening the tool.</Text>
-    {crops.map((uri, i) => <View key={uri} style={styles.splitRow}><Image source={{ uri }} style={styles.splitThumb} resizeMode="contain" accessibilityLabel={`Cropped photo ${i + 1}`}/><View style={styles.splitName}><Field label={`Name of tool ${i + 1}`} value={names[i] ?? ''} onChangeText={v => setNames(prev => prev.map((n, j) => j === i ? v : n))} placeholder="e.g. Hammer"/></View></View>)}
+    {crops.map((uri, i) => <View key={uri} style={styles.splitRow}><Image source={{ uri }} style={styles.splitThumb} resizeMode="contain" accessibilityLabel={`Cropped photo ${i + 1}`}/><View style={styles.splitName}><Field label={`Name of tool ${i + 1}`} value={names[i] ?? ''} onChangeText={v => setNames(prev => prev.map((n, j) => j === i ? v : n))} placeholder="e.g. Hammer"/>{(hints[i]?.brand || hints[i]?.model) ? <Text style={styles.muted}>AI suggests: {[hints[i]?.brand, hints[i]?.model].filter(Boolean).join(' ')}</Text> : null}</View></View>)}
     <Text style={styles.fieldLabel}>Where these tools are kept *</Text>
     <View style={styles.wrap}>{locations.map(l => <Pressable key={l.id} accessibilityRole="button" accessibilityState={{ selected: location.toLowerCase() === l.name.toLowerCase() }} onPress={() => setLocation(l.name)} style={[styles.chip, location.toLowerCase() === l.name.toLowerCase() && styles.chipSelected]}><Text style={[styles.chipText, location.toLowerCase() === l.name.toLowerCase() && styles.chipSelectedText]}>📍 {l.name}</Text></Pressable>)}</View>
     <Field label={locations.length ? 'Or add a new location' : 'Add your first location'} value={place} onChangeText={setPlace} placeholder="e.g. Blue Mountain"/>
     <Button title="Add location" secondary onPress={() => { const result = onAddLocation(place); if (result.name) { setLocation(result.name); setPlace('') } }}/>
-    <Button title={`Add ${crops.length} ${crops.length === 1 ? 'tool' : 'tools'}`} onPress={() => onDone(crops.map((photoUri, i) => ({ name: names[i] ?? '', photo: photoUri })), location)}/>
+    <Button title={`Add ${crops.length} ${crops.length === 1 ? 'tool' : 'tools'}`} onPress={() => onDone(crops.map((photoUri, i) => ({ name: names[i] ?? '', photo: photoUri, hint: hints[i] })), location)}/>
     <Button title="Back to the boxes" secondary onPress={() => setCrops(null)}/>
   </View>
 }

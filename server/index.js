@@ -4,10 +4,14 @@ const crypto = require('node:crypto');
 const express = require('express');
 const { BlobServiceClient } = require('@azure/storage-blob');
 
-const { STORAGE_CONNECTION, APP_KEY, REVIEW_PASSWORD, PORT = 8080 } = process.env;
+const { STORAGE_CONNECTION, APP_KEY, REVIEW_PASSWORD, GITHUB_MODELS_TOKEN: MODELS_TOKEN, AI_MODEL = 'openai/gpt-4.1', MODELS_URL = 'https://models.github.ai/inference/chat/completions', PORT = 8080 } = process.env;
 const MAX_PHOTOS = 6;
 const MAX_PHOTO_BYTES = 6 * 1024 * 1024;
 const MAX_PER_HOUR = 40;
+const MAX_AI_PER_HOUR = 20;
+const MAX_AI_PER_DAY = 300;
+const MAX_AI_TOOLS = 10;
+const MAX_AI_PHOTO_BYTES = 4 * 1024 * 1024;
 
 const container = BlobServiceClient.fromConnectionString(STORAGE_CONNECTION).getContainerClient('tools');
 const app = express();
@@ -82,6 +86,67 @@ app.post('/api/submit', async (req, res) => {
   } catch (e) {
     console.error('submit failed', e);
     res.status(500).json({ error: 'Could not save' });
+  }
+});
+
+const aiHits = new Map();
+let aiDay = { date: '', count: 0 };
+const aiLimited = (ip) => {
+  const now = Date.now();
+  const recent = (aiHits.get(ip) ?? []).filter((t) => now - t < 3600_000);
+  recent.push(now);
+  aiHits.set(ip, recent);
+  const today = new Date().toISOString().slice(0, 10);
+  if (aiDay.date !== today) aiDay = { date: today, count: 0 };
+  aiDay.count += 1;
+  return recent.length > MAX_AI_PER_HOUR || aiDay.count > MAX_AI_PER_DAY;
+};
+
+const IDENTIFY_PROMPT = `You find tools in a photo for a neighbourhood tool-lending app.
+List every distinct hand tool, power tool, garden or outdoor tool you can clearly see. Ignore people, furniture, walls, floors and packaging. A tool and its own battery, charger or case count as ONE tool.
+For each tool give:
+- name: its common name, for example "Cordless drill" or "Claw hammer".
+- brand and model: ONLY if printed on the tool or you are certain; otherwise empty strings. Never guess a model number.
+- category: exactly one of "Power tools", "Outdoor", "Garden", "Home & DIY".
+- accessories: included items you can see (for example "two batteries and charger"), or an empty string.
+- box: a tight bounding box around the whole tool as fractions of the image: x and y are the top-left corner, w and h are the width and height, all numbers between 0 and 1.
+Return at most ${MAX_AI_TOOLS} tools. Reply with JSON only, in this shape: {"tools":[{"name":"","brand":"","model":"","category":"","accessories":"","box":{"x":0,"y":0,"w":0,"h":0}}]}`;
+
+// Photos sent here are analysed and discarded; nothing is written to storage.
+app.post('/api/identify', async (req, res) => {
+  if (!same(req.get('x-toolpool-key'), APP_KEY)) return res.status(401).json({ error: 'Not allowed' });
+  if (!MODELS_TOKEN) return res.status(503).json({ error: 'AI is not set up' });
+  if (aiLimited(req.ip)) return res.status(429).json({ error: 'Too many requests today' });
+  const b = req.body ?? {};
+  if (b.consent !== true) return res.status(400).json({ error: 'Consent is required' });
+  const buf = Buffer.from(typeof b.photo === 'string' ? b.photo : '', 'base64');
+  if (imageType(buf) !== 'image/jpeg' || buf.length > MAX_AI_PHOTO_BYTES) return res.status(400).json({ error: 'Send a JPEG under 4 MB' });
+  try {
+    const upstream = await fetch(MODELS_URL, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${MODELS_TOKEN}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: AI_MODEL,
+        temperature: 0,
+        max_tokens: 1500,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: IDENTIFY_PROMPT },
+          { role: 'user', content: [{ type: 'text', text: 'Find the tools in this photo.' }, { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${buf.toString('base64')}`, detail: 'high' } }] },
+        ],
+      }),
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!upstream.ok) {
+      console.error('identify upstream', upstream.status);
+      return res.status(upstream.status === 429 ? 503 : 502).json({ error: 'AI is busy, try again later' });
+    }
+    const data = await upstream.json();
+    const parsed = JSON.parse(data.choices?.[0]?.message?.content ?? '{}');
+    res.json({ tools: Array.isArray(parsed.tools) ? parsed.tools.slice(0, MAX_AI_TOOLS) : [] });
+  } catch (e) {
+    console.error('identify failed', e.message);
+    res.status(502).json({ error: 'Could not analyse the photo' });
   }
 });
 

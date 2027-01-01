@@ -26,7 +26,13 @@ jest.mock('expo-file-system', () => {
   return { File, Directory, Paths: { document: new Directory('file:///docs/') }, __reset: () => { for (const key of Object.keys(store)) delete store[key] } }
 })
 
-jest.mock('./submit', () => ({ sendForReview: jest.fn(async () => true) }))
+jest.mock('./submit', () => ({
+  sendForReview: jest.fn(async () => true),
+  identifyTools: jest.fn(async () => [
+    { name: 'Cordless drill', brand: 'DeWalt', model: 'DCD771', category: 'Power tools', accessories: 'charger', box: { x: 0.05, y: 0.1, w: 0.4, h: 0.5 } },
+    { name: 'Hammer', brand: '', model: '', category: 'Home & DIY', accessories: '', box: { x: 0.55, y: 0.2, w: 0.4, h: 0.6 } },
+  ]),
+}))
 
 jest.mock('react-native-safe-area-context', () => require('react-native-safe-area-context/jest/mock').default)
 
@@ -138,6 +144,34 @@ test('several tools in one photo: draw boxes, name them, and each becomes its ow
   expect(screen.getByLabelText('Saw, in Mississauga')).toBeTruthy()
 })
 
+test('the AI finds the tools in one photo, asks first, and fills in the names for you to check', async () => {
+  const identify = jest.requireMock('./submit').identifyTools as jest.Mock
+  identify.mockClear()
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {})
+  await render(<App />)
+  await welcome()
+  await fireEvent.press(screen.getByText('Add Tool'))
+  await fireEvent.press(await screen.findByText('Several tools in one photo'))
+  await fireEvent.press(await screen.findByText('Choose from library'))
+  await fireEvent.press(await screen.findByText('Find the tools for me (AI)'))
+  const ask = alert.mock.calls.find(c => c[0] === 'Let AI look at this photo?')![2] as { text: string; onPress?: () => void }[]
+  await act(async () => { ask.find(b => b.text === 'Cancel')?.onPress?.() })
+  expect(identify).not.toHaveBeenCalled()
+  await act(async () => { ask.find(b => b.text === 'Send photo')?.onPress?.() })
+  expect(identify).toHaveBeenCalledTimes(1)
+  expect(alert).toHaveBeenCalledWith('Check the boxes', expect.stringContaining('2 tools'))
+  await fireEvent.press(await screen.findByText('Make 2 tools'))
+  expect(screen.getByDisplayValue('Cordless drill')).toBeTruthy()
+  expect(screen.getByDisplayValue('Hammer')).toBeTruthy()
+  expect(screen.getByText('AI suggests: DeWalt DCD771')).toBeTruthy()
+  await fireEvent.changeText(screen.getByLabelText('Name of tool 2'), 'Claw hammer')
+  await fireEvent.changeText(screen.getByLabelText('Add your first location'), 'Mississauga')
+  await fireEvent.press(screen.getByText('Add location'))
+  await fireEvent.press(screen.getByText('Add 2 tools'))
+  expect(await screen.findByLabelText('Cordless drill, in Mississauga')).toBeTruthy()
+  expect(screen.getByLabelText('Claw hammer, in Mississauga')).toBeTruthy()
+})
+
 test('the photo step can be skipped', async () => {
   await render(<App />)
   await welcome()
@@ -180,7 +214,7 @@ test('the build number is shown on My Circle', async () => {
   await render(<App />)
   await welcome()
   await fireEvent.press(screen.getByText('My Circle'))
-  expect(screen.getByText(/Build 8/)).toBeTruthy()
+  expect(screen.getByText(/Build \d+/)).toBeTruthy()
 })
 
 test('inviting a neighbour opens Mail with the invitation, and it is still there after the app restarts', async () => {

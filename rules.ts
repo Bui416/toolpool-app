@@ -46,9 +46,38 @@ export function validatePickedPhoto(photo: { mimeType?: string | null; fileName?
 export const MAX_PHOTOS = 6
 
 export type Point = { x: number; y: number }
-export type Box = { x: number; y: number; w: number; h: number }
+// What the AI suggests for one tool. Fields are plain text the person can still change.
+export type Hint = { name: string; brand: string; model: string; category: Category; accessories: string }
+export type Suggestion = Hint & { box: { x: number; y: number; w: number; h: number } }
+export type Box = { x: number; y: number; w: number; h: number; hint?: Hint }
 export const MIN_BOX = 24
 export const MAX_SPLIT = 10
+const clean = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().replace(/\s+/g, ' ').slice(0, max) : '')
+// The AI answer is untrusted: keep only well-formed tools, clamp boxes to the photo (fractions 0 to 1) and cap the count.
+export function parseSuggestions(raw: unknown): Suggestion[] {
+  const list = Array.isArray((raw as { tools?: unknown })?.tools) ? (raw as { tools: unknown[] }).tools : []
+  const out: Suggestion[] = []
+  for (const item of list) {
+    const t = (item ?? {}) as Record<string, unknown>
+    const b = (t.box ?? {}) as Record<string, unknown>
+    const nums = [b.x, b.y, b.w, b.h].map(Number)
+    const name = clean(t.name, 80)
+    if (!name || nums.some(n => !Number.isFinite(n))) continue
+    const [x, y] = [Math.min(Math.max(nums[0], 0), 1), Math.min(Math.max(nums[1], 0), 1)]
+    const [w, h] = [Math.min(Math.max(nums[2], 0), 1 - x), Math.min(Math.max(nums[3], 0), 1 - y)]
+    if (w <= 0 || h <= 0) continue
+    const category = (categories as readonly string[]).includes(t.category as string) ? (t.category as Category) : 'Home & DIY'
+    out.push({ name, brand: clean(t.brand, 60), model: clean(t.model, 60), category, accessories: clean(t.accessories, 200), box: { x, y, w, h } })
+    if (out.length >= MAX_SPLIT) break
+  }
+  return out
+}
+// Places the AI's boxes on the on-screen picture; boxes too small to crop are dropped.
+export function suggestionBoxes(items: Suggestion[], shown: { width: number; height: number }): Box[] {
+  return items
+    .map(({ box, ...hint }) => ({ x: box.x * shown.width, y: box.y * shown.height, w: box.w * shown.width, h: box.h * shown.height, hint }))
+    .filter(b => b.w >= MIN_BOX && b.h >= MIN_BOX)
+}
 // A drag between two points becomes a box kept inside the picture; tiny accidental drags are ignored.
 export function boxFromDrag(a: Point, b: Point, width: number, height: number): Box | null {
   const clamp = (v: number, max: number) => Math.min(Math.max(v, 0), max)
@@ -75,14 +104,15 @@ export function fitPhoto(image: { width: number; height: number }, maxWidth: num
 export function addBox(boxes: Box[], box: Box | null) {
   return box && boxes.length < MAX_SPLIT ? [...boxes, box] : boxes
 }
-export function saveBatch(tools: Tool[], items: { name: string; photo: string }[], actor: string, idBase: string, location: string, locations: Location[]): { tools: Tool[]; error: string } {
+export function saveBatch(tools: Tool[], items: { name: string; photo: string; hint?: Hint }[], actor: string, idBase: string, location: string, locations: Location[]): { tools: Tool[]; error: string } {
   if (!items.length) return { tools, error: 'Draw a box around at least one tool.' }
   if (items.length > MAX_SPLIT) return { tools, error: `Add up to ${MAX_SPLIT} tools at a time.` }
   const blank = items.findIndex(i => !i.name.trim())
   if (blank >= 0) return { tools, error: `Give tool ${blank + 1} a name.` }
   let list = tools
   for (const [i, item] of items.entries()) {
-    const draft: Tool = { id: '', name: item.name, owner: actor, category: 'Power tools', brand: '', model: '', condition: 'Good', description: '', accessories: '', photos: [item.photo], sharing: true, location }
+    const h = item.hint
+    const draft: Tool = { id: '', name: item.name, owner: actor, category: h?.category ?? 'Power tools', brand: h?.brand ?? '', model: h?.model ?? '', condition: 'Good', description: '', accessories: h?.accessories ?? '', photos: [item.photo], sharing: true, location }
     const result = saveTool(list, draft, actor, `${idBase}-${i}`, locations)
     if (result.error) return { tools, error: result.error }
     list = result.tools
@@ -129,6 +159,7 @@ export function inviteUrl(method: 'email' | 'text', contact: string, message: st
 export type SavedState = { version: number; me: string; share?: boolean; tools: Tool[]; locations: Location[]; requests: BorrowRequest[]; people: string[]; invitations: Invitation[] }
 
 export const REVIEW_URL = 'https://toolpool-api-b416.azurewebsites.net/api/submit'
+export const IDENTIFY_URL = 'https://toolpool-api-b416.azurewebsites.net/api/identify'
 // Only the person's own choice (share === true) ever lets a tool leave the phone.
 export const wantsReview = (share: boolean | undefined) => share === true
 export function reviewPayload(tool: Pick<Tool, 'name' | 'brand' | 'model' | 'category' | 'condition' | 'description' | 'accessories' | 'location'>, submitter: string, photos: string[]) {

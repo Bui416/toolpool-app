@@ -1,9 +1,34 @@
 import { test } from 'node:test'
 import { strict as assert } from 'node:assert'
-import { addBox, addLocation, addPhotos, areaOptions, boxFromDrag, canAct, cropRect, filterTools, fitPhoto, hasConflict, inviteMessage, inviteUrl, MAX_PHOTOS, MAX_SPLIT, migrateSaved, newLoan, parseSaved, removeLocation, reviewPayload, saveBatch, saveTool, toStored, validateDates, validateInvite, validateMyName, validatePickedPhoto, wantsReview, type BorrowRequest, type Invitation, type Location, type Tool } from './rules.ts'
+import { addBox, addLocation, addPhotos, areaOptions, boxFromDrag, canAct, cropRect, filterTools, fitPhoto, hasConflict, inviteMessage, inviteUrl, MAX_PHOTOS, MAX_SPLIT, migrateSaved, newLoan, parseSaved, parseSuggestions, removeLocation, reviewPayload, saveBatch, saveTool, suggestionBoxes, toStored, validateDates, validateInvite, validateMyName, validatePickedPhoto, wantsReview, type BorrowRequest, type Invitation, type Location, type Tool } from './rules.ts'
 const tool: Tool = { id: 'a', name: 'Drill', owner: 'Rob', category: 'Power tools', brand: '', model: '', condition: 'Good', description: 'Useful for shelves', accessories: '', photos: [], sharing: true, location: 'Mississauga' }
 const request: BorrowRequest = { id: '1', toolId: 'a', borrower: 'Mike', start: '2027-01-02', end: '2027-01-04', status: 'pending' }
 const robPlaces: Location[] = [{ id: 'l1', owner: 'Rob', name: 'Mississauga' }, { id: 'l2', owner: 'Rob', name: 'Blue Mountain' }]
+test('AI suggestions are cleaned up, boxes stay inside the photo, and they become boxes on screen', () => {
+  const found = parseSuggestions({ tools: [
+    { name: ' Cordless   drill ', brand: 'DeWalt', model: '', category: 'Power tools', accessories: 'two batteries', box: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 } },
+    { name: 'Shears', category: 'Nonsense', box: { x: 0.8, y: 0.5, w: 0.9, h: 0.9 } },
+    { name: '', box: { x: 0, y: 0, w: 1, h: 1 } },
+    { name: 'No box' },
+    { name: 'Zero size', box: { x: 0.5, y: 0.5, w: 0, h: 0.2 } },
+  ] })
+  assert.deepEqual(found.map(f => f.name), ['Cordless drill', 'Shears'])
+  assert.equal(found[1].category, 'Home & DIY')
+  assert.ok(found[1].box.x + found[1].box.w <= 1 && found[1].box.y + found[1].box.h <= 1)
+  assert.deepEqual(parseSuggestions('garbage'), [])
+  assert.equal(parseSuggestions({ tools: Array.from({ length: 30 }, () => ({ name: 'T', box: { x: 0, y: 0, w: 0.5, h: 0.5 } })) }).length, MAX_SPLIT)
+  const boxes = suggestionBoxes([...found, { ...found[0], name: 'Speck', box: { x: 0, y: 0, w: 0.01, h: 0.01 } }], { width: 200, height: 100 })
+  assert.equal(boxes.length, 2)
+  assert.deepEqual([boxes[0].x, boxes[0].y, boxes[0].w, boxes[0].h], [20, 20, 60, 40])
+  assert.equal(boxes[0].hint?.brand, 'DeWalt')
+})
+test('tools made from AI suggestions keep the suggested details', () => {
+  const hint = { name: 'Drill', brand: 'DeWalt', model: 'DCD771', category: 'Power tools' as const, accessories: 'charger' }
+  const result = saveBatch([], [{ name: 'My drill', photo: 'p.jpg', hint }, { name: 'Hammer', photo: 'q.jpg' }], 'Rob', 'b', 'Mississauga', robPlaces)
+  assert.equal(result.error, '')
+  assert.deepEqual([result.tools[0].name, result.tools[0].brand, result.tools[0].model, result.tools[0].accessories], ['My drill', 'DeWalt', 'DCD771', 'charger'])
+  assert.equal(result.tools[1].brand, '')
+})
 test('a tool only leaves the phone when the person chose to share, and the payload carries no contacts', () => {
   assert.equal(wantsReview(undefined), false)
   assert.equal(wantsReview(false), false)
