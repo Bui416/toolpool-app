@@ -1,10 +1,11 @@
 import { StatusBar } from 'expo-status-bar'
 import * as ImagePicker from 'expo-image-picker'
+import { manipulateAsync, SaveFormat } from 'expo-image-manipulator'
 import appConfig from './app.json'
 import React, { useEffect, useRef, useState } from 'react'
-import { Alert, Image, Linking, Platform, Pressable, ScrollView, Share, StyleSheet, Switch, Text, TextInput, View } from 'react-native'
+import { Alert, Image, Linking, Platform, Pressable, ScrollView, Share, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View } from 'react-native'
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
-import { addLocation, addPhotos, areaOptions, canAct, categories, day, filterTools, inviteMessage, inviteUrl, MAX_PHOTOS, newLoan, removeLocation, saveTool, validateInvite, validateMyName, validatePickedPhoto, type BorrowRequest, type Category, type Invitation, type Location, type Status, type Tool } from './rules'
+import { addBox, addLocation, addPhotos, areaOptions, boxFromDrag, canAct, categories, cropRect, day, filterTools, fitPhoto, inviteMessage, inviteUrl, MAX_PHOTOS, MAX_SPLIT, newLoan, removeLocation, saveBatch, saveTool, validateInvite, validateMyName, validatePickedPhoto, type BorrowRequest, type Box, type Category, type Invitation, type Location, type Point, type Status, type Tool } from './rules'
 import { keepPhotos, loadSaved, saveAll } from './storage'
 
 const green = '#183f31'
@@ -36,6 +37,7 @@ function ToolPool() {
   const [tab, setTab] = useState<Tab>('Explore')
   const [selected, setSelected] = useState<string | null>(null)
   const [editing, setEditing] = useState<Tool | null>(null)
+  const [splitting, setSplitting] = useState(false)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('All')
   const [area, setArea] = useState('All')
@@ -50,14 +52,14 @@ function ToolPool() {
   useEffect(() => { saveAll({ me, tools, locations, requests, people, invitations }) }, [me, tools, locations, requests, people, invitations])
   const tool = tools.find(t => t.id === selected)
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null)
-  useEffect(() => { scrollRef.current?.scrollTo({ y: 0, animated: false }) }, [tab, selected, editing])
+  useEffect(() => { scrollRef.current?.scrollTo({ y: 0, animated: false }) }, [tab, selected, editing, splitting])
   const onLoan = (toolId: string) => requests.some(r => r.toolId === toolId && r.status === 'checked_out')
   const areas = areaOptions(tools)
   const activeArea = areas.some(a => a.toLowerCase() === area.toLowerCase()) ? area : 'All'
   const shown = filterTools(tools, query, filter, activeArea)
   const myLocations = locations.filter(l => l.owner === me)
   const placeCount = (name: string) => tools.filter(t => t.owner === me && t.location.toLowerCase() === name.toLowerCase()).length
-  const navigate = (next: Tab) => { setTab(next); setSelected(null); setEditing(null) }
+  const navigate = (next: Tab) => { setTab(next); setSelected(null); setEditing(null); setSplitting(false) }
   const open = (item: Tool) => { setSelected(item.id); setBorrower(''); setStart(day()); setEnd(day(7)) }
   const welcome = () => {
     const result = validateMyName(welcomeName)
@@ -93,6 +95,14 @@ function ToolPool() {
     const result = removeLocation(locations, tools, me, place.id)
     if (result.error) return Alert.alert('Cannot remove location', result.error)
     Alert.alert('Remove location?', `Remove ${place.name}?`, [{ text: 'Cancel', style: 'cancel' }, { text: 'Remove', style: 'destructive', onPress: () => setLocations(result.locations) }])
+  }
+  const saveSplit = (items: { name: string; photo: string }[], location: string) => {
+    const kept = items.map(i => ({ ...i, photo: keepPhotos([i.photo])[0] }))
+    const result = saveBatch(tools, kept, me, id(), location, locations)
+    if (result.error) return Alert.alert('Cannot add these tools', result.error)
+    setTools(result.tools)
+    navigate('My Tools')
+    Alert.alert('Added to your shed', `${kept.length} ${kept.length === 1 ? 'tool is' : 'tools are'} now in your shed. Open any of them to add brand, model and more.`)
   }
   const save = (item: Tool) => {
     const result = saveTool(tools, { ...item, photos: keepPhotos(item.photos) }, me, id(), locations)
@@ -144,13 +154,13 @@ function ToolPool() {
         <View style={styles.panel}><Text style={styles.sectionTitle}>Your tool</Text><Button title="Edit tool" secondary onPress={() => { setEditing(tool); setSelected(null); setTab('Add Tool') }}/><Button title="Delete tool" secondary onPress={() => remove(tool)}/></View></> :
       tab === 'Explore' ? <><Text style={styles.eyebrow}>YOUR SHED</Text><Text style={styles.title}>Good to see you, {me} 👋</Text><Text style={styles.subtitle}>Good neighbours. Great tools. What will you make today?</Text><View style={styles.stats}><Stat value={tools.length} label="tools"/><Stat value={tools.filter(t => t.sharing && !onLoan(t.id)).length} label="available now"/><Stat value={tools.filter(t => onLoan(t.id)).length} label="on loan"/></View><Text style={styles.eyebrow}>YOUR TOOLS</Text><Text style={styles.sectionTitle}>Find a tool</Text><Text style={styles.body}>Search your shed by name, description or location.</Text><TextInput accessibilityLabel="Search tools" style={styles.input} placeholder="Search your tools..." placeholderTextColor={muted} value={query} onChangeText={setQuery}/><ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>{['All', ...categories].map(c => <Pressable key={c} accessibilityRole="button" accessibilityState={{ selected: filter === c }} onPress={() => setFilter(c)} style={[styles.chip, filter === c && styles.chipSelected]}><Text style={[styles.chipText, filter === c && styles.chipSelectedText]}>{c === 'All' ? 'All tools' : c}</Text></Pressable>)}</ScrollView><Text style={styles.fieldLabel}>Where it is kept</Text><ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>{['All', ...areas].map(a => <Pressable key={a} accessibilityRole="button" accessibilityLabel={a === 'All' ? 'Any location' : `Location ${a}`} accessibilityState={{ selected: activeArea === a }} onPress={() => setArea(a)} style={[styles.chip, activeArea === a && styles.chipSelected]}><Text style={[styles.chipText, activeArea === a && styles.chipSelectedText]}>{a === 'All' ? 'Anywhere' : `📍 ${a}`}</Text></Pressable>)}</ScrollView>{shown.length ? shown.map(card) : tools.length ? <Empty text="No tools found. Try a different search, category or location."/> : <View style={styles.panel}><Text style={styles.sectionTitle}>Your shed is empty</Text><Text style={styles.body}>Add your first tool with a photo, then note where it is kept.</Text><Button title="Add your first tool" onPress={() => navigate('Add Tool')}/></View>}</> :
       tab === 'My Tools' ? <><PageHeading eyebrow="YOUR SHED" title="My tools" subtitle="Manage your tools and where they are kept."/><Button title="+ Add a tool" onPress={() => navigate('Add Tool')}/>{tools.filter(t => t.owner === me).length ? tools.filter(t => t.owner === me).map(card) : <Empty text="Your shed is empty. Add your first tool."/>}<View style={styles.panel}><Text style={styles.sectionTitle}>My locations</Text><Text style={styles.body}>Where your tools are kept, such as a town or area. Please never enter a street address.</Text>{myLocations.length ? myLocations.map(l => <View key={l.id} style={styles.member}><Text style={styles.memberName}>📍 {l.name}</Text><Text style={styles.muted}>{placeCount(l.name)} {placeCount(l.name) === 1 ? 'tool' : 'tools'}</Text><Pressable accessibilityRole="button" accessibilityLabel={`Remove ${l.name}`} onPress={() => removePlace(l)}><Text style={styles.link}>Remove</Text></Pressable></View>) : <Text style={styles.muted}>No locations yet. Add your first one below.</Text>}<Field label="Add a location" value={newPlace} onChangeText={setNewPlace} placeholder="e.g. Mississauga"/><Button title="Add location" onPress={() => { const result = addPlace(newPlace); if (!result.error) setNewPlace(''); else if (result.name) Alert.alert('Already added', result.error) }}/></View></> :
-      tab === 'Add Tool' ? <><PageHeading eyebrow="ADD TO YOUR SHED" title={editing ? 'Edit your tool' : 'Add a tool'} subtitle="A photo and a few details are all it takes."/><ToolForm key={`${me}-${editing?.id || 'new'}`} initial={editing || emptyTool(me)} locations={myLocations} onAddLocation={addPlace} onSave={save} onCancel={() => navigate('My Tools')}/></> :
+      tab === 'Add Tool' ? (splitting ? <><PageHeading eyebrow="ADD TO YOUR SHED" title="Several tools, one photo" subtitle="Draw a box around each tool."/><SplitPhoto locations={myLocations} onAddLocation={addPlace} onDone={saveSplit} onCancel={() => setSplitting(false)}/></> : <><PageHeading eyebrow="ADD TO YOUR SHED" title={editing ? 'Edit your tool' : 'Add a tool'} subtitle="A photo and a few details are all it takes."/><ToolForm key={`${me}-${editing?.id || 'new'}`} initial={editing || emptyTool(me)} locations={myLocations} onAddLocation={addPlace} onSave={save} onCancel={() => navigate('My Tools')} onSplit={() => setSplitting(true)}/></>) :
       tab === 'Lending' ? <><PageHeading eyebrow="KEEPING THINGS MOVING" title="Lending" subtitle="Who has your tools, and when they are due back."/><Text style={styles.sectionTitle}>Out on loan</Text>{lent.length ? lent.map(requestCard) : <Empty text="Nothing is out on loan. Open a tool and tap Lend this tool."/>}{!!booked.length && <><Text style={styles.sectionTitle}>Booked</Text>{booked.map(requestCard)}</>}{!!past.length && <><Text style={styles.sectionTitle}>Past loans</Text>{past.map(requestCard)}</>}<Text style={styles.footnote}>Due dates are shown in the app. ToolPool does not send reminders or messages.</Text></> :
       <><PageHeading eyebrow="BETTER TOGETHER" title="My circle" subtitle="The friends and neighbours you lend your tools to."/><View style={styles.panel}><Text style={styles.sectionTitle}>Your circle</Text><Text style={styles.body}>Invite someone below, then add them to your circle so you can pick their name when you lend a tool.</Text><View style={styles.member}><Text style={styles.memberAvatar}>{me[0]}</Text><View style={styles.memberText}><Text style={styles.memberNameInline}>{me} (you)</Text><Text style={styles.muted}>{myLocations.map(l => l.name).join(' · ') || 'No locations yet'}</Text></View></View>{people.map(m => <View key={m} style={styles.member}><Text style={styles.memberAvatar}>{m[0]}</Text><View style={styles.memberText}><Text style={styles.memberNameInline}>{m}</Text></View><Pressable accessibilityRole="button" accessibilityLabel={`Remove ${m} from my circle`} onPress={() => setPeople(prev => prev.filter(p => p !== m))}><Text style={styles.link}>Remove</Text></Pressable></View>)}{!people.length && <Text style={styles.muted}>No one has been added yet.</Text>}</View><View style={styles.panel}><Text style={styles.sectionTitle}>Invite a neighbour</Text><Text style={styles.body}>Enter their name and an email address or mobile number. Your Messages or Mail app opens with the invitation ready, and you press send. Their details stay on your phone.</Text><Field label="Neighbour’s name" value={invite} onChangeText={setInvite} placeholder="e.g. Alex"/><Field label="Email or mobile number" value={contact} onChangeText={setContact} placeholder="alex@example.com or 416 555 0123" keyboardType="email-address" autoCapitalize="none"/><Button title="Send invitation" onPress={addInvite}/>{invitations.map(i => <View key={i.id} style={styles.invite}><Text style={styles.memberName}>{i.name} · {i.status}</Text><Text style={styles.muted}>{i.method === 'email' ? '✉' : '💬'} {i.contact}</Text>{i.status === 'invited' && <View style={styles.inviteActions}><Pressable accessibilityRole="button" accessibilityLabel={`Send ${i.name} the invitation again`} onPress={() => sendInvite(i)}><Text style={styles.link}>Send again</Text></Pressable><Pressable accessibilityRole="button" accessibilityLabel={`Add ${i.name} to my circle`} onPress={() => markJoined(i)}><Text style={styles.link}>Add to my circle</Text></Pressable><Pressable accessibilityRole="button" accessibilityLabel={`Revoke invitation for ${i.name}`} onPress={() => setInvitations(prev => prev.map(v => v.id === i.id ? { ...v, status: 'revoked' } : v))}><Text style={styles.link}>Revoke</Text></Pressable></View>}</View>)}</View><View style={styles.notice}><Text style={styles.detail}>Your data</Text><Text style={styles.body}>Your tools, photos, loans, circle and invitations are stored on this phone only and are kept when the app updates. There are no accounts, ads or tracking. Deleting the app erases everything.</Text><Button title="Erase all my data" secondary onPress={eraseAll}/><Text style={styles.footnote}>ToolPool · Build {appConfig.expo.ios.buildNumber}</Text></View></>}
     </ScrollView><View style={styles.bottomNav}>{tabs.map(t => <Pressable key={t.name} accessibilityRole="tab" accessibilityState={{ selected: tab === t.name }} onPress={() => navigate(t.name)} style={styles.navItem}><Text style={[styles.navIcon, tab === t.name && styles.navActive]}>{t.icon}</Text><Text style={[styles.navText, tab === t.name && styles.navActive]}>{t.name}</Text></Pressable>)}</View></SafeAreaView>
 }
 
-function ToolForm({ initial, locations, onAddLocation, onSave, onCancel }: { initial: Tool; locations: Location[]; onAddLocation: (name: string) => { name: string; error: string }; onSave: (tool: Tool) => void; onCancel: () => void }) {
+function ToolForm({ initial, locations, onAddLocation, onSave, onCancel, onSplit }: { initial: Tool; locations: Location[]; onAddLocation: (name: string) => { name: string; error: string }; onSave: (tool: Tool) => void; onCancel: () => void; onSplit: () => void }) {
   const [form, setForm] = useState<Tool>({ ...initial, location: initial.location || locations[0]?.name || '' })
   const [place, setPlace] = useState('')
   const [step, setStep] = useState<'photo' | 'details'>(!initial.id && !initial.photos.length ? 'photo' : 'details')
@@ -188,12 +198,99 @@ function ToolForm({ initial, locations, onAddLocation, onSave, onCancel }: { ini
     { text: 'Choose from library', onPress: () => void photo(false) },
     { text: 'Cancel', style: 'cancel' },
   ])
-  if (step === 'photo') return <View style={styles.panel}><Text style={styles.eyebrow}>STEP 1 OF 2</Text><Text style={styles.sectionTitle}>Start with a photo</Text><Text style={styles.body}>Take or choose photos of the tool (up to {MAX_PHOTOS}). They are saved on this phone.</Text><Pressable accessibilityRole="button" accessibilityLabel="Add a photo of this tool" onPress={choosePhoto} style={styles.photoPlaceholder}><Text style={styles.photoIcon}>▧</Text><Text style={styles.photoPrompt}>Tap to add a photo</Text><Text style={styles.muted}>JPEG, PNG, WebP, HEIC or GIF · 5 MB maximum</Text></Pressable><Button title="Take a photo" onPress={() => void photo(true)}/><Button title="Choose from library" secondary onPress={() => void photo(false)}/><Pressable accessibilityRole="button" onPress={() => setStep('details')} style={styles.skip}><Text style={styles.link}>Skip for now and enter details by hand</Text></Pressable><Button title="Cancel" secondary onPress={onCancel}/></View>
+  if (step === 'photo') return <View style={styles.panel}><Text style={styles.eyebrow}>STEP 1 OF 2</Text><Text style={styles.sectionTitle}>Start with a photo</Text><Text style={styles.body}>Take or choose photos of the tool (up to {MAX_PHOTOS}). They are saved on this phone.</Text><Pressable accessibilityRole="button" accessibilityLabel="Add a photo of this tool" onPress={choosePhoto} style={styles.photoPlaceholder}><Text style={styles.photoIcon}>▧</Text><Text style={styles.photoPrompt}>Tap to add a photo</Text><Text style={styles.muted}>JPEG, PNG, WebP, HEIC or GIF · 5 MB maximum</Text></Pressable><Button title="Take a photo" onPress={() => void photo(true)}/><Button title="Choose from library" secondary onPress={() => void photo(false)}/><Button title="Several tools in one photo" secondary onPress={onSplit}/><Pressable accessibilityRole="button" onPress={() => setStep('details')} style={styles.skip}><Text style={styles.link}>Skip for now and enter details by hand</Text></Pressable><Button title="Cancel" secondary onPress={onCancel}/></View>
   return <View style={styles.panel}>{!form.id && <Text style={styles.eyebrow}>STEP 2 OF 2</Text>}<Text style={styles.sectionTitle}>Tool details</Text><Text style={styles.body}>{form.id ? 'Update the details of your tool.' : 'Add the details of your tool. It goes into your shed.'}</Text>{form.photos.length ? <View style={styles.wrap}>{form.photos.map((uri, i) => <View key={uri} style={styles.thumbWrap}><Image source={{ uri }} style={styles.thumbImage} resizeMode="contain" accessibilityLabel={`Selected tool photo ${i + 1}`}/>{i === 0 && <Text style={styles.coverTag}>COVER</Text>}<Pressable accessibilityRole="button" accessibilityLabel={`Remove photo ${i + 1}`} onPress={() => setForm(prev => ({ ...prev, photos: prev.photos.filter(p => p !== uri) }))} style={styles.thumbRemove}><Text style={styles.thumbRemoveText}>✕</Text></Pressable></View>)}</View> : <Pressable accessibilityRole="button" accessibilityLabel="Add a photo of this tool" onPress={choosePhoto} style={styles.photoPlaceholder}><Text style={styles.photoIcon}>▧</Text><Text style={styles.photoPrompt}>Tap to add a photo</Text><Text style={styles.muted}>JPEG, PNG, WebP, HEIC or GIF · 5 MB maximum</Text></Pressable>}<Text style={styles.muted}>{form.photos.length} of {MAX_PHOTOS} photos. The first photo is the cover.</Text><View style={styles.actionRow}><Button title={form.photos.length ? 'Add more photos' : 'Choose photos'} secondary onPress={() => void photo(false)}/><Button title="Use camera" secondary onPress={() => void photo(true)}/></View>
     <Field label="Tool name *" value={form.name} onChangeText={v => update('name', v)} placeholder="e.g. Cordless drill"/><Text style={styles.fieldLabel}>Location *</Text><Text style={styles.muted}>Where this tool is kept, such as a town or area. Never a street address.</Text><View style={styles.wrap}>{locations.map(l => <Pressable key={l.id} accessibilityRole="button" accessibilityState={{ selected: form.location.toLowerCase() === l.name.toLowerCase() }} onPress={() => update('location', l.name)} style={[styles.chip, form.location.toLowerCase() === l.name.toLowerCase() && styles.chipSelected]}><Text style={[styles.chipText, form.location.toLowerCase() === l.name.toLowerCase() && styles.chipSelectedText]}>📍 {l.name}</Text></Pressable>)}</View><Field label={locations.length ? 'Or add a new location' : 'Add your first location'} value={place} onChangeText={setPlace} placeholder="e.g. Blue Mountain"/><Button title="Add location" secondary onPress={() => { const result = onAddLocation(place); if (result.name) { update('location', result.name); setPlace('') } }}/>
     <Field label="Brand" value={form.brand} onChangeText={v => update('brand', v)}/><Field label="Model" value={form.model} onChangeText={v => update('model', v)}/><Text style={styles.fieldLabel}>Category</Text><View style={styles.wrap}>{categories.map(c => <Pressable key={c} accessibilityRole="button" accessibilityState={{ selected: form.category === c }} onPress={() => update('category', c)} style={[styles.chip, form.category === c && styles.chipSelected]}><Text style={[styles.chipText, form.category === c && styles.chipSelectedText]}>{c}</Text></Pressable>)}</View><Text style={styles.fieldLabel}>Condition</Text><View style={styles.wrap}>{['Like new', 'Good', 'Well used'].map(c => <Pressable key={c} accessibilityRole="button" accessibilityState={{ selected: form.condition === c }} onPress={() => update('condition', c)} style={[styles.chip, form.condition === c && styles.chipSelected]}><Text style={[styles.chipText, form.condition === c && styles.chipSelectedText]}>{c}</Text></Pressable>)}</View><Field label="Description" value={form.description} onChangeText={v => update('description', v)} multiline/><Field label="Accessories" value={form.accessories} onChangeText={v => update('accessories', v)}/><View style={styles.rowBetween}><Text style={styles.detail}>Available to lend</Text><Switch accessibilityLabel="Available to lend" value={form.sharing} onValueChange={v => update('sharing', v)} trackColor={{ true: accent }}/></View><Button title={form.id ? 'Save changes' : 'Add tool'} onPress={() => onSave(form)}/><Button title="Cancel" secondary onPress={onCancel}/>
   </View>
 }
+type Picked = { uri: string; width: number; height: number }
+async function pickOne(camera: boolean): Promise<Picked | null> {
+  try {
+    if (camera) {
+      const permission = await ImagePicker.requestCameraPermissionsAsync()
+      if (!permission.granted) { Alert.alert('Camera access needed', 'Allow camera access in Settings → ToolPool to take a photo.'); return null }
+    }
+    const options = { mediaTypes: ['images' as const], quality: 0.9, preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode?.Compatible }
+    const result = camera ? await ImagePicker.launchCameraAsync(options) : await ImagePicker.launchImageLibraryAsync({ ...options, allowsMultipleSelection: false })
+    if (result.canceled || !result.assets?.length) return null
+    const image = result.assets[0]
+    let fileSize = image.fileSize
+    if (fileSize == null) fileSize = (await (await fetch(image.uri)).blob()).size
+    const problem = validatePickedPhoto({ mimeType: image.mimeType, fileName: image.fileName, uri: image.uri, fileSize })
+    if (problem) { Alert.alert('Cannot use this photo', `${problem} (type: ${image.mimeType ?? 'unknown'})`); return null }
+    // Re-saving applies the camera's rotation and turns HEIC into JPEG, so the picture on screen matches the pixels that get cropped.
+    const upright = await manipulateAsync(image.uri, [], { compress: 0.9, format: SaveFormat.JPEG })
+    return { uri: upright.uri, width: upright.width, height: upright.height }
+  } catch (error) {
+    Alert.alert('Photo unavailable', `The photo could not be opened. ${error instanceof Error ? error.message : ''}`.trim())
+    return null
+  }
+}
+
+function SplitPhoto({ locations, onAddLocation, onDone, onCancel }: { locations: Location[]; onAddLocation: (name: string) => { name: string; error: string }; onDone: (items: { name: string; photo: string }[], location: string) => void; onCancel: () => void }) {
+  const { width: screen } = useWindowDimensions()
+  const [photo, setPhoto] = useState<Picked | null>(null)
+  const [boxes, setBoxes] = useState<Box[]>([])
+  const [drag, setDrag] = useState<{ a: Point; b: Point } | null>(null)
+  const dragRef = useRef<{ a: Point; b: Point } | null>(null)
+  const [crops, setCrops] = useState<string[] | null>(null)
+  const [names, setNames] = useState<string[]>([])
+  const [location, setLocation] = useState(locations[0]?.name ?? '')
+  const [place, setPlace] = useState('')
+  const [busy, setBusy] = useState(false)
+  const shown = photo ? fitPhoto(photo, Math.max(200, Math.min(screen, 700) - 72), 460) : { width: 0, height: 0 }
+  const point = (e: { nativeEvent: { locationX: number; locationY: number } }): Point => ({ x: e.nativeEvent.locationX, y: e.nativeEvent.locationY })
+  const choose = async (camera: boolean) => {
+    const picked = await pickOne(camera)
+    if (picked) { setPhoto(picked); setBoxes([]); setCrops(null); setNames([]) }
+  }
+  const crop = async () => {
+    if (!photo) return
+    setBusy(true)
+    try {
+      const made: string[] = []
+      for (const box of boxes) {
+        const result = await manipulateAsync(photo.uri, [{ crop: cropRect(box, shown, photo) }], { compress: 0.85, format: SaveFormat.JPEG })
+        made.push(result.uri)
+      }
+      setCrops(made); setNames(made.map(() => ''))
+    } catch (error) {
+      Alert.alert('Could not crop the photo', error instanceof Error ? error.message : 'Please try again.')
+    }
+    setBusy(false)
+  }
+  if (!photo) return <View style={styles.panel}><Text style={styles.sectionTitle}>Start with one photo</Text><Text style={styles.body}>Take or choose a photo with several tools in it. Next you draw a box around each tool, and ToolPool makes a separate entry with its own cropped photo for every box (up to {MAX_SPLIT}). Everything stays on this phone.</Text><Button title="Take a photo" onPress={() => void choose(true)}/><Button title="Choose from library" secondary onPress={() => void choose(false)}/><Button title="Cancel" secondary onPress={onCancel}/></View>
+  if (!crops) return <View style={styles.panel}>
+    <Text style={styles.sectionTitle}>Draw a box around each tool</Text>
+    <Text style={styles.body}>Drag your finger on the photo from one corner of a tool to the opposite corner. Draw one box per tool. {boxes.length ? `${boxes.length} of ${MAX_SPLIT} drawn.` : ''}</Text>
+    <View accessibilityLabel="Photo. Drag to draw a box around each tool." style={[styles.splitArea, { width: shown.width, height: shown.height }]}
+      onStartShouldSetResponder={() => true} onMoveShouldSetResponder={() => true} onResponderTerminationRequest={() => false}
+      onResponderGrant={e => { const p = point(e); dragRef.current = { a: p, b: p }; setDrag(dragRef.current) }}
+      onResponderMove={e => { if (dragRef.current) { dragRef.current = { ...dragRef.current, b: point(e) }; setDrag(dragRef.current) } }}
+      onResponderRelease={() => { const d = dragRef.current; dragRef.current = null; setDrag(null); if (d) setBoxes(prev => addBox(prev, boxFromDrag(d.a, d.b, shown.width, shown.height))) }}>
+      <Image source={{ uri: photo.uri }} style={{ width: shown.width, height: shown.height }} pointerEvents="none"/>
+      {boxes.map((b, i) => <View key={i} pointerEvents="none" style={[styles.splitBox, { left: b.x, top: b.y, width: b.w, height: b.h }]}><Text style={styles.splitNumber}>{i + 1}</Text></View>)}
+      {drag && (() => { const live = { x: Math.min(drag.a.x, drag.b.x), y: Math.min(drag.a.y, drag.b.y), w: Math.abs(drag.a.x - drag.b.x), h: Math.abs(drag.a.y - drag.b.y) }; return <View pointerEvents="none" style={[styles.splitBox, styles.splitLive, { left: live.x, top: live.y, width: live.w, height: live.h }]}/> })()}
+    </View>
+    <View style={styles.actionRow}><Button title="Undo last box" secondary disabled={!boxes.length} onPress={() => setBoxes(prev => prev.slice(0, -1))}/><Button title="Clear boxes" secondary disabled={!boxes.length} onPress={() => setBoxes([])}/></View>
+    <Button title={busy ? 'Cropping…' : boxes.length ? `Make ${boxes.length} ${boxes.length === 1 ? 'tool' : 'tools'}` : 'Draw at least one box'} disabled={!boxes.length || busy} onPress={() => void crop()}/>
+    <Button title="Choose a different photo" secondary onPress={() => { setPhoto(null); setBoxes([]) }}/>
+    <Button title="Cancel" secondary onPress={onCancel}/>
+  </View>
+  return <View style={styles.panel}>
+    <Text style={styles.sectionTitle}>Name your tools</Text>
+    <Text style={styles.body}>Each tool gets its own cropped photo. Give every one a name. You can add brand, model and more later by opening the tool.</Text>
+    {crops.map((uri, i) => <View key={uri} style={styles.splitRow}><Image source={{ uri }} style={styles.splitThumb} resizeMode="contain" accessibilityLabel={`Cropped photo ${i + 1}`}/><View style={styles.splitName}><Field label={`Name of tool ${i + 1}`} value={names[i] ?? ''} onChangeText={v => setNames(prev => prev.map((n, j) => j === i ? v : n))} placeholder="e.g. Hammer"/></View></View>)}
+    <Text style={styles.fieldLabel}>Where these tools are kept *</Text>
+    <View style={styles.wrap}>{locations.map(l => <Pressable key={l.id} accessibilityRole="button" accessibilityState={{ selected: location.toLowerCase() === l.name.toLowerCase() }} onPress={() => setLocation(l.name)} style={[styles.chip, location.toLowerCase() === l.name.toLowerCase() && styles.chipSelected]}><Text style={[styles.chipText, location.toLowerCase() === l.name.toLowerCase() && styles.chipSelectedText]}>📍 {l.name}</Text></Pressable>)}</View>
+    <Field label={locations.length ? 'Or add a new location' : 'Add your first location'} value={place} onChangeText={setPlace} placeholder="e.g. Blue Mountain"/>
+    <Button title="Add location" secondary onPress={() => { const result = onAddLocation(place); if (result.name) { setLocation(result.name); setPlace('') } }}/>
+    <Button title={`Add ${crops.length} ${crops.length === 1 ? 'tool' : 'tools'}`} onPress={() => onDone(crops.map((photoUri, i) => ({ name: names[i] ?? '', photo: photoUri })), location)}/>
+    <Button title="Back to the boxes" secondary onPress={() => setCrops(null)}/>
+  </View>
+}
+
 function Button({ title, onPress, secondary, disabled }: { title: string; onPress: () => void; secondary?: boolean; disabled?: boolean }) { return <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled} onPress={onPress} style={[styles.button, secondary && styles.secondary, disabled && styles.disabled]}><Text style={[styles.buttonText, secondary && styles.secondaryText]}>{title}</Text></Pressable> }
 function Field({ label, value, onChangeText, placeholder, multiline, keyboardType, autoCapitalize }: { label: string; value: string; onChangeText: (value: string) => void; placeholder?: string; multiline?: boolean; keyboardType?: 'default' | 'email-address'; autoCapitalize?: 'none' | 'sentences' }) { return <View><Text style={styles.fieldLabel}>{label}</Text><TextInput accessibilityLabel={label} style={[styles.input, multiline && styles.multiline]} value={value} onChangeText={onChangeText} placeholder={placeholder} placeholderTextColor={muted} multiline={multiline} keyboardType={keyboardType} autoCapitalize={autoCapitalize} autoCorrect={keyboardType ? false : undefined}/></View> }
 function usePhotoRatio(uri?: string) {
@@ -239,7 +336,9 @@ const styles = StyleSheet.create({
   fieldLabel: { color: green, fontSize: 12, fontWeight: '700', marginTop: 14 }, photoPlaceholder: { alignItems: 'center', justifyContent: 'center', backgroundColor: cream, borderRadius: 12, minHeight: 130, marginVertical: 10 }, photoIcon: { fontSize: 36, color: accent }, photoPrompt: { color: green, fontWeight: '700', fontSize: 15, marginTop: 6, marginBottom: 4 }, formImage: { height: 200, borderRadius: 12, marginVertical: 10 },
   thumbWrap: { width: 96, height: 96, marginRight: 8, marginBottom: 8 }, thumbImage: { width: 96, height: 96, borderRadius: 10, backgroundColor: '#e9eee4' }, coverTag: { position: 'absolute', left: 4, bottom: 4, backgroundColor: green, color: 'white', fontSize: 9, fontWeight: '700', paddingHorizontal: 5, paddingVertical: 2, borderRadius: 6, overflow: 'hidden' },
   thumbRemove: { position: 'absolute', top: 4, right: 4, width: 28, height: 28, borderRadius: 14, backgroundColor: 'rgba(0,0,0,0.65)', alignItems: 'center', justifyContent: 'center' }, thumbRemoveText: { color: 'white', fontSize: 14, fontWeight: '700' },
-  thumbRow: { marginTop: -8, marginBottom: 14 }, thumbSmall: { width: 64, height: 64, borderRadius: 8, overflow: 'hidden', marginRight: 8, borderWidth: 2, borderColor: 'transparent', backgroundColor: '#e9eee4' }, thumbSelected: { borderColor: accent },
+  thumbRow: { marginTop: -8, marginBottom: 14 },
+  splitArea: { alignSelf: 'center', backgroundColor: '#e9eee4', borderRadius: 6, overflow: 'hidden', marginVertical: 10 }, splitBox: { position: 'absolute', borderColor: '#f2b632', borderWidth: 3, backgroundColor: 'rgba(242,182,50,0.18)' }, splitLive: { borderColor: 'white', borderStyle: 'dashed' }, splitNumber: { position: 'absolute', top: 0, left: 0, backgroundColor: '#f2b632', color: green, fontWeight: '800', fontSize: 13, paddingHorizontal: 6, paddingVertical: 1 },
+  splitRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 6 }, splitThumb: { width: 84, height: 84, borderRadius: 10, backgroundColor: '#e9eee4' }, splitName: { flex: 1 }, thumbSmall: { width: 64, height: 64, borderRadius: 8, overflow: 'hidden', marginRight: 8, borderWidth: 2, borderColor: 'transparent', backgroundColor: '#e9eee4' }, thumbSelected: { borderColor: accent },
   back: { color: accent, fontWeight: '700', marginBottom: 16 }, member: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, borderTopColor: border, borderTopWidth: 1 }, memberAvatar: { width: 36, height: 36, borderRadius: 18, backgroundColor: '#e8f4e9', color: accent, textAlign: 'center', overflow: 'hidden', paddingTop: 8, fontWeight: '700' }, memberName: { flex: 1, color: green, fontWeight: '600' }, memberText: { flex: 1 }, memberNameInline: { color: green, fontWeight: '600' }, invite: { paddingVertical: 12, borderTopColor: border, borderTopWidth: 1, marginTop: 4 }, inviteActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 18, marginTop: 8 }, link: { color: accent, textDecorationLine: 'underline' }, notice: { backgroundColor: '#e8efe7', padding: 18, borderRadius: 16 }, footnote: { color: muted, fontSize: 12, lineHeight: 18, marginVertical: 12 },
   place: { color: accent, fontSize: 12, fontWeight: '600', marginBottom: 10 }, skip: { alignSelf: 'center', paddingVertical: 14 }, ownerRow: { flexDirection: 'row', alignItems: 'center', gap: 6 }, avatarSmall: { width: 22, height: 22, borderRadius: 11, backgroundColor: '#e8f4e9', color: accent, textAlign: 'center', overflow: 'hidden', fontSize: 11, fontWeight: '700', paddingTop: 3 },
   bottomNav: { backgroundColor: 'white', flexDirection: 'row', borderTopWidth: 1, borderColor: border, paddingTop: 8, paddingBottom: 6 }, navItem: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 54 }, navIcon: { color: muted, fontSize: 22, lineHeight: 25 }, navText: { color: muted, fontSize: 9, marginTop: 3 }, navActive: { color: accent, fontWeight: '800' },

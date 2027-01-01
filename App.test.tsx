@@ -28,6 +28,14 @@ jest.mock('expo-file-system', () => {
 
 jest.mock('react-native-safe-area-context', () => require('react-native-safe-area-context/jest/mock').default)
 
+jest.mock('expo-image-manipulator', () => {
+  let n = 0
+  return {
+    SaveFormat: { JPEG: 'jpeg' },
+    manipulateAsync: jest.fn(async (_uri: string, actions: unknown[]) => ({ uri: actions.length ? `file:///crop-${++n}.jpg` : 'file:///upright.jpg', width: 1000, height: 800 })),
+  }
+})
+
 jest.mock('expo-image-picker', () => ({
   requestCameraPermissionsAsync: jest.fn(async () => ({ granted: true })),
   launchCameraAsync: jest.fn(),
@@ -94,6 +102,40 @@ test('Add Tool starts with a photo, then the details, and the tool lands in your
   expect(screen.getByLabelText('Test saw')).toBeTruthy()
 })
 
+test('several tools in one photo: draw boxes, name them, and each becomes its own tool with its own photo', async () => {
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {})
+  await render(<App />)
+  await welcome()
+  await fireEvent.press(screen.getByText('Add Tool'))
+  await fireEvent.press(await screen.findByText('Several tools in one photo'))
+  await fireEvent.press(await screen.findByText('Choose from library'))
+  const area = await screen.findByLabelText('Photo. Drag to draw a box around each tool.')
+
+  const draw = async (x1: number, y1: number, x2: number, y2: number) => {
+    await fireEvent(area, 'responderGrant', { nativeEvent: { locationX: x1, locationY: y1 } })
+    await fireEvent(area, 'responderMove', { nativeEvent: { locationX: x2, locationY: y2 } })
+    await fireEvent(area, 'responderRelease', { nativeEvent: { locationX: x2, locationY: y2 } })
+  }
+  await draw(5, 5, 8, 8)
+  expect(screen.getByText('Draw at least one box')).toBeTruthy()
+  await draw(10, 10, 200, 180)
+  await draw(250, 20, 500, 400)
+  await fireEvent.press(await screen.findByText('Make 2 tools'))
+
+  expect(await screen.findByText('Name your tools')).toBeTruthy()
+  await fireEvent.press(screen.getByText('Add 2 tools'))
+  expect(alert).toHaveBeenCalledWith('Cannot add these tools', expect.stringMatching(/tool 1/))
+  await fireEvent.changeText(screen.getByLabelText('Name of tool 1'), 'Hammer')
+  await fireEvent.changeText(screen.getByLabelText('Name of tool 2'), 'Saw')
+  await fireEvent.changeText(screen.getByLabelText('Add your first location'), 'Mississauga')
+  await fireEvent.press(screen.getByText('Add location'))
+  await fireEvent.press(screen.getByText('Add 2 tools'))
+
+  expect(alert).toHaveBeenCalledWith('Added to your shed', expect.stringContaining('2 tools'))
+  expect(await screen.findByLabelText('Hammer, in Mississauga')).toBeTruthy()
+  expect(screen.getByLabelText('Saw, in Mississauga')).toBeTruthy()
+})
+
 test('the photo step can be skipped', async () => {
   await render(<App />)
   await welcome()
@@ -136,7 +178,7 @@ test('the build number is shown on My Circle', async () => {
   await render(<App />)
   await welcome()
   await fireEvent.press(screen.getByText('My Circle'))
-  expect(screen.getByText(/Build 7/)).toBeTruthy()
+  expect(screen.getByText(/Build 8/)).toBeTruthy()
 })
 
 test('inviting a neighbour opens Mail with the invitation, and it is still there after the app restarts', async () => {

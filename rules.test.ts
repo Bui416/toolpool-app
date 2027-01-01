@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import { strict as assert } from 'node:assert'
-import { addLocation, addPhotos, areaOptions, canAct, filterTools, hasConflict, inviteMessage, inviteUrl, MAX_PHOTOS, migrateSaved, newLoan, parseSaved, removeLocation, saveTool, toStored, validateDates, validateInvite, validateMyName, validatePickedPhoto, type BorrowRequest, type Invitation, type Location, type Tool } from './rules.ts'
+import { addBox, addLocation, addPhotos, areaOptions, boxFromDrag, canAct, cropRect, filterTools, fitPhoto, hasConflict, inviteMessage, inviteUrl, MAX_PHOTOS, MAX_SPLIT, migrateSaved, newLoan, parseSaved, removeLocation, saveBatch, saveTool, toStored, validateDates, validateInvite, validateMyName, validatePickedPhoto, type BorrowRequest, type Invitation, type Location, type Tool } from './rules.ts'
 const tool: Tool = { id: 'a', name: 'Drill', owner: 'Rob', category: 'Power tools', brand: '', model: '', condition: 'Good', description: 'Useful for shelves', accessories: '', photos: [], sharing: true, location: 'Mississauga' }
 const request: BorrowRequest = { id: '1', toolId: 'a', borrower: 'Mike', start: '2027-01-02', end: '2027-01-04', status: 'pending' }
 const robPlaces: Location[] = [{ id: 'l1', owner: 'Rob', name: 'Mississauga' }, { id: 'l2', owner: 'Rob', name: 'Blue Mountain' }]
@@ -146,4 +146,34 @@ test('your name must be present and short', () => {
   assert.deepEqual(validateMyName('  Rob  Braine '), { name: 'Rob Braine', error: '' })
   assert.match(validateMyName('   ').error, /enter your name/i)
   assert.match(validateMyName('x'.repeat(31)).error, /30/)
+})
+test('a drag on the picture becomes a box that stays inside it, and tiny drags are ignored', () => {
+  assert.deepEqual(boxFromDrag({ x: 100, y: 80 }, { x: 20, y: 10 }, 300, 200), { x: 20, y: 10, w: 80, h: 70 })
+  assert.deepEqual(boxFromDrag({ x: -40, y: 150 }, { x: 500, y: 400 }, 300, 200), { x: 0, y: 150, w: 300, h: 50 })
+  assert.equal(boxFromDrag({ x: 10, y: 10 }, { x: 20, y: 90 }, 300, 200), null)
+  assert.deepEqual(addBox([], null), [])
+  const many = Array.from({ length: MAX_SPLIT }, () => ({ x: 0, y: 0, w: 30, h: 30 }))
+  assert.equal(addBox(many, { x: 1, y: 1, w: 40, h: 40 }).length, MAX_SPLIT)
+})
+test('a box drawn on the shrunken picture is converted to pixels of the real photo', () => {
+  const image = { width: 4000, height: 3000 }
+  const shown = fitPhoto(image, 320, 460)
+  assert.deepEqual(shown, { width: 320, height: 240 })
+  assert.deepEqual(cropRect({ x: 160, y: 120, w: 80, h: 60 }, shown, image), { originX: 2000, originY: 1500, width: 1000, height: 750 })
+  const edge = cropRect({ x: 300, y: 220, w: 100, h: 100 }, shown, image)
+  assert.equal(edge.originX + edge.width <= image.width, true)
+  assert.equal(edge.originY + edge.height <= image.height, true)
+  assert.deepEqual(fitPhoto({ width: 1000, height: 4000 }, 320, 460), { width: 115, height: 460 })
+})
+test('several tools from one photo are added together under the owner, or none are', () => {
+  const places: Location[] = [{ id: 'l1', owner: 'Rob', name: 'Mississauga' }]
+  const items = [{ name: ' Drill ', photo: 'file:///a.jpg' }, { name: 'Saw', photo: 'file:///b.jpg' }]
+  const ok = saveBatch([], items, 'Rob', 'batch', 'Mississauga', places)
+  assert.equal(ok.error, '')
+  assert.deepEqual(ok.tools.map(t => [t.id, t.name, t.owner, t.location, t.photos.length]), [['batch-0', 'Drill', 'Rob', 'Mississauga', 1], ['batch-1', 'Saw', 'Rob', 'Mississauga', 1]])
+  assert.match(saveBatch([], [items[0], { name: '  ', photo: 'x' }], 'Rob', 'b', 'Mississauga', places).error, /tool 2/)
+  assert.match(saveBatch([], [], 'Rob', 'b', 'Mississauga', places).error, /at least one/)
+  const bad = saveBatch([tool], items, 'Rob', 'b', 'Nowhere', places)
+  assert.match(bad.error, /your locations/)
+  assert.deepEqual(bad.tools, [tool])
 })

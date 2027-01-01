@@ -44,6 +44,51 @@ export function validatePickedPhoto(photo: { mimeType?: string | null; fileName?
 }
 
 export const MAX_PHOTOS = 6
+
+export type Point = { x: number; y: number }
+export type Box = { x: number; y: number; w: number; h: number }
+export const MIN_BOX = 24
+export const MAX_SPLIT = 10
+// A drag between two points becomes a box kept inside the picture; tiny accidental drags are ignored.
+export function boxFromDrag(a: Point, b: Point, width: number, height: number): Box | null {
+  const clamp = (v: number, max: number) => Math.min(Math.max(v, 0), max)
+  const x1 = clamp(Math.min(a.x, b.x), width), x2 = clamp(Math.max(a.x, b.x), width)
+  const y1 = clamp(Math.min(a.y, b.y), height), y2 = clamp(Math.max(a.y, b.y), height)
+  if (x2 - x1 < MIN_BOX || y2 - y1 < MIN_BOX) return null
+  return { x: x1, y: y1, w: x2 - x1, h: y2 - y1 }
+}
+// Converts a box drawn on the shrunken on-screen picture into pixels of the real photo.
+export function cropRect(box: Box, shown: { width: number; height: number }, image: { width: number; height: number }) {
+  const sx = image.width / shown.width, sy = image.height / shown.height
+  const originX = Math.min(Math.max(0, Math.round(box.x * sx)), image.width - 1)
+  const originY = Math.min(Math.max(0, Math.round(box.y * sy)), image.height - 1)
+  return {
+    originX, originY,
+    width: Math.max(1, Math.min(Math.round(box.w * sx), image.width - originX)),
+    height: Math.max(1, Math.min(Math.round(box.h * sy), image.height - originY)),
+  }
+}
+export function fitPhoto(image: { width: number; height: number }, maxWidth: number, maxHeight: number) {
+  const scale = Math.min(maxWidth / image.width, maxHeight / image.height)
+  return { width: Math.max(1, Math.floor(image.width * scale)), height: Math.max(1, Math.floor(image.height * scale)) }
+}
+export function addBox(boxes: Box[], box: Box | null) {
+  return box && boxes.length < MAX_SPLIT ? [...boxes, box] : boxes
+}
+export function saveBatch(tools: Tool[], items: { name: string; photo: string }[], actor: string, idBase: string, location: string, locations: Location[]): { tools: Tool[]; error: string } {
+  if (!items.length) return { tools, error: 'Draw a box around at least one tool.' }
+  if (items.length > MAX_SPLIT) return { tools, error: `Add up to ${MAX_SPLIT} tools at a time.` }
+  const blank = items.findIndex(i => !i.name.trim())
+  if (blank >= 0) return { tools, error: `Give tool ${blank + 1} a name.` }
+  let list = tools
+  for (const [i, item] of items.entries()) {
+    const draft: Tool = { id: '', name: item.name, owner: actor, category: 'Power tools', brand: '', model: '', condition: 'Good', description: '', accessories: '', photos: [item.photo], sharing: true, location }
+    const result = saveTool(list, draft, actor, `${idBase}-${i}`, locations)
+    if (result.error) return { tools, error: result.error }
+    list = result.tools
+  }
+  return { tools: list, error: '' }
+}
 export function addPhotos(existing: string[], uris: string[]) {
   const merged = [...existing, ...uris.filter(uri => !existing.includes(uri))]
   return { photos: merged.slice(0, MAX_PHOTOS), skipped: Math.max(0, merged.length - MAX_PHOTOS) }

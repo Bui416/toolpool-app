@@ -18,6 +18,7 @@ On first launch the app asks for your first name and starts empty.
 
 - **Explore / My Tools:** search and filter your shed by category or where it is kept; add, edit and delete tools.
 - **Add Tool:** start with up to 6 photos (camera or library; JPEG/PNG/WebP/HEIC/GIF up to 5 MB each), then the details. Each tool is kept at one of your locations.
+- **Several tools in one photo:** on the photo step choose "Several tools in one photo", drag a box around each tool (up to 10), name them, and each becomes its own tool with its own cropped photo. The cropping happens on the phone with `expo-image-manipulator`; nothing is sent anywhere.
 - **Locations:** area names only (for example Mississauga or Blue Mountain). Street addresses and postal codes are rejected. A location cannot be removed while a tool is kept there.
 - **Lending:** open a tool and use "Lend this tool" to record the borrower and pickup and return dates (`YYYY-MM-DD`). A loan that starts today is "on loan"; a later one is "booked". Overlapping dates for the same tool are refused. Mark loans picked up or returned; overdue loans are highlighted. No reminders or messages are sent.
 - **My Circle:** invite someone by email or text (the app opens Mail or Messages with the invitation filled in and you press send; the app itself sends nothing and the contact stays on the phone), add people to your circle so you can pick them when lending, and erase all data.
