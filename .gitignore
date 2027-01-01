@@ -39,3 +39,10 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# Separate repo (public website)
+/site
+*.keystore
+*.apk
+android-build.log
+package-lock.json

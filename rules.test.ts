@@ -1,11 +1,56 @@
 import { test } from 'node:test'
 import { strict as assert } from 'node:assert'
-import { canAct, filterTools, hasConflict, validateDates, type BorrowRequest, type Tool } from './rules.ts'
-const tool: Tool = { id: 'a', name: 'Drill', owner: 'Rob', category: 'Power tools', brand: '', model: '', condition: 'Good', description: 'Useful for shelves', accessories: '', photo: '', sharing: true }
+import { addLocation, addPhotos, areaOptions, canAct, filterTools, hasConflict, inviteMessage, inviteUrl, MAX_PHOTOS, migrateSaved, newLoan, parseSaved, removeLocation, saveTool, toStored, validateDates, validateInvite, validateMyName, validatePickedPhoto, type BorrowRequest, type Invitation, type Location, type Tool } from './rules.ts'
+const tool: Tool = { id: 'a', name: 'Drill', owner: 'Rob', category: 'Power tools', brand: '', model: '', condition: 'Good', description: 'Useful for shelves', accessories: '', photos: [], sharing: true, location: 'Mississauga' }
 const request: BorrowRequest = { id: '1', toolId: 'a', borrower: 'Mike', start: '2027-01-02', end: '2027-01-04', status: 'pending' }
-test('filter combines search and category', () => {
+const robPlaces: Location[] = [{ id: 'l1', owner: 'Rob', name: 'Mississauga' }, { id: 'l2', owner: 'Rob', name: 'Blue Mountain' }]
+test('adding a tool requires a name and only allows the current owner', () => {
+  const draft = { ...tool, id: '', name: '  Saw  ' }
+  assert.equal(saveTool([], draft, 'Rob', 'new').tools[0].name, 'Saw')
+  assert.equal(saveTool([], { ...draft, name: '  ' }, 'Rob', 'new').tools.length, 0)
+  assert.ok(saveTool([tool], { ...tool, owner: 'Mike' }, 'Mike', 'new').error)
+})
+test('a new tool is saved under its owner at one of the owner\'s own locations', () => {
+  const draft = { ...tool, id: '', location: 'blue mountain' }
+  const saved = saveTool([], draft, 'Rob', 'new', robPlaces)
+  assert.equal(saved.tools[0].owner, 'Rob')
+  assert.equal(saved.tools[0].location, 'Blue Mountain')
+  assert.ok(saveTool([], { ...draft, location: 'Oakville' }, 'Rob', 'new', robPlaces).error)
+  assert.ok(saveTool([], draft, 'Rob', 'new', [{ id: 'x', owner: 'Mike', name: 'Blue Mountain' }]).error)
+})
+test('filter combines search, category and location', () => {
   assert.equal(filterTools([tool], 'SHELVES', 'Power tools').length, 1)
   assert.equal(filterTools([tool], 'rob', 'Garden').length, 0)
+  assert.equal(filterTools([tool], '', 'All', 'mississauga').length, 1)
+  assert.equal(filterTools([tool], '', 'All', 'Blue Mountain').length, 0)
+  assert.equal(filterTools([tool], 'missis', 'All').length, 1)
+})
+test('locations are validated, de-duplicated per user and protected while in use', () => {
+  assert.ok(addLocation([], 'Rob', '123 Main Street', 'n').error)
+  assert.ok(addLocation([], 'Rob', 'L5B 3Y3', 'n').error)
+  assert.ok(addLocation([], 'Rob', ' ', 'n').error)
+  const added = addLocation(robPlaces, 'Rob', '  collingwood ', 'n')
+  assert.equal(added.name, 'collingwood')
+  assert.equal(added.locations.length, 3)
+  assert.equal(addLocation(robPlaces, 'Rob', 'BLUE  MOUNTAIN', 'n').error, 'You already have that location.')
+  assert.equal(addLocation(robPlaces, 'Mike', 'Blue Mountain', 'n').error, '')
+  assert.ok(removeLocation(robPlaces, [tool], 'Rob', 'l1').error)
+  assert.ok(removeLocation(robPlaces, [tool], 'Mike', 'l2').error)
+  assert.equal(removeLocation(robPlaces, [tool], 'Rob', 'l2').locations.length, 1)
+})
+test('area filter lists each area once, ignoring case', () => {
+  const tools = [tool, { ...tool, id: 'b', location: 'mississauga' }, { ...tool, id: 'c', location: 'Collingwood' }, { ...tool, id: 'd', location: '' }]
+  assert.deepEqual(areaOptions(tools), ['Collingwood', 'Mississauga'])
+})
+test('photo must be an image of 5 MB or less', () => {
+  assert.equal(validatePickedPhoto({ mimeType: 'image/jpeg', fileSize: 5 * 1024 * 1024 }), '')
+  assert.equal(validatePickedPhoto({ fileName: 'tool.PNG', fileSize: 10 }), '')
+  assert.equal(validatePickedPhoto({ mimeType: 'image/heic', fileSize: 10 }), '')
+  assert.equal(validatePickedPhoto({ fileName: 'IMG_0001.HEIC', fileSize: 10 }), '')
+  assert.ok(validatePickedPhoto({ mimeType: 'application/pdf', fileSize: 10 }))
+  assert.ok(validatePickedPhoto({ mimeType: 'image/png', fileSize: 5 * 1024 * 1024 + 1 }))
+  assert.ok(validatePickedPhoto({ mimeType: 'image/png', fileSize: null }))
+  assert.ok(validatePickedPhoto({ uri: 'file:///x/photo', fileSize: 10 }))
 })
 test('validate dates', () => {
   assert.ok(validateDates('2027-02-30', '2027-03-01', '2027-01-01'))
@@ -23,4 +68,82 @@ test('owner approves and borrower cancels', () => {
   assert.equal(canAct(request, tool, 'Rob', 'approve'), true)
   assert.equal(canAct(request, tool, 'Mike', 'approve'), false)
   assert.equal(canAct(request, tool, 'Mike', 'cancel'), true)
+})
+test('a tool can hold several photos, without duplicates, up to the limit', () => {
+  assert.deepEqual(addPhotos(['a'], ['a', 'b']), { photos: ['a', 'b'], skipped: 0 })
+  const many = Array.from({ length: MAX_PHOTOS + 2 }, (_, i) => `p${i}`)
+  const result = addPhotos([], many)
+  assert.equal(result.photos.length, MAX_PHOTOS)
+  assert.equal(result.skipped, 2)
+})
+test('invitations accept an email or a mobile number and reject mistakes and repeats', () => {
+  const sent: Invitation[] = [{ id: 'i1', name: 'Alex', contact: 'alex@example.com', method: 'email', status: 'invited' }]
+  assert.deepEqual(validateInvite(' Sam ', 'Sam@Example.com', ['Rob'], sent), { error: '', name: 'Sam', contact: 'sam@example.com', method: 'email' })
+  assert.deepEqual(validateInvite('Sam', '(416) 555-0123', ['Rob'], sent), { error: '', name: 'Sam', contact: '4165550123', method: 'text' })
+  assert.equal(validateInvite('Sam', '+1 416 555 0123', ['Rob'], sent).contact, '+14165550123')
+  assert.match(validateInvite('', 'sam@example.com', ['Rob'], sent).error, /name/i)
+  assert.match(validateInvite('Sam', 'not a contact', ['Rob'], sent).error, /valid email/i)
+  assert.match(validateInvite('Sam', '12345', ['Rob'], sent).error, /valid email/i)
+  assert.match(validateInvite('rob', 'rob@example.com', ['Rob'], sent).error, /already in your circle/)
+  assert.match(validateInvite('Alex2', 'ALEX@example.com', ['Rob'], sent).error, /already invited/)
+  assert.equal(validateInvite('Alex2', 'alex@example.com', ['Rob'], [{ ...sent[0], status: 'revoked' }]).error, '')
+})
+test('the invitation opens Mail or Messages with the message filled in', () => {
+  const message = inviteMessage('Rob', 'Alex')
+  assert.match(message, /Hi Alex! Rob has invited you/)
+  assert.match(message, /https:\/\/bui416\.github\.io\/toolpool-site\/get\.html$/)
+  assert.match(inviteMessage('Rob', 'Alex', 'https://example.com/x'), /x$/)
+  assert.equal(inviteUrl('email', 'alex@example.com', message).startsWith('mailto:alex@example.com?subject='), true)
+  const text = inviteUrl('text', '+14165550123', message)
+  assert.equal(text.startsWith('sms:+14165550123&body='), true)
+  assert.equal(text.includes(' '), false)
+  assert.equal(inviteUrl('text', '+14165550123', message, 'android').startsWith('sms:+14165550123?body='), true)
+})
+test('saved data keeps photos by a path that survives app updates', () => {
+  const state = { me: 'Rob', tools: [{ ...tool, photos: ['file:///old/Documents/photos/a.jpg', 'file:///cache/b.jpg'] }], locations: [], requests: [], people: ['Rob'], invitations: [] }
+  const stored = toStored(state, 'file:///old/Documents/')
+  assert.deepEqual(stored.tools[0].photos, ['photos/a.jpg', 'file:///cache/b.jpg'])
+  const loaded = parseSaved(JSON.stringify(stored), 'file:///new/Documents/')
+  assert.deepEqual(loaded.tools?.[0].photos, ['file:///new/Documents/photos/a.jpg', 'file:///cache/b.jpg'])
+  assert.deepEqual(parseSaved('not json', 'file:///x/'), {})
+  assert.deepEqual(parseSaved('{"people":["Rob"],"tools":"oops"}', 'file:///x/'), { people: ['Rob'] })
+})
+test('data saved by early test builds loses the fictional neighbours but keeps the owner’s own things', () => {
+  const mine = { ...tool, id: 'drill', owner: 'Rob' }
+  const fake = { ...tool, id: 'ladder', owner: 'Dave' }
+  const saved = {
+    version: 1, me: 'Mike', tools: [mine, fake],
+    locations: [{ id: 'rob-1', owner: 'Rob', name: 'Mississauga' }, { id: 'dave-1', owner: 'Dave', name: 'Blue Mountain' }],
+    requests: [{ id: 'loan', toolId: 'ladder', borrower: 'Mike', start: '2027-01-01', end: '2027-01-05', status: 'checked_out' as const }, { id: 'r9', toolId: 'drill', borrower: 'Alex', start: '2027-01-01', end: '2027-01-02', status: 'returned' as const }],
+    people: ['Rob', 'Mike', 'Sarah', 'Alex'], invitations: [],
+  }
+  const result = migrateSaved(saved)
+  assert.equal(result.version, 2)
+  assert.equal(result.me, 'Rob')
+  assert.deepEqual(result.tools?.map(t => t.id), ['drill'])
+  assert.deepEqual(result.locations?.map(l => l.id), ['rob-1'])
+  assert.deepEqual(result.requests?.map(r => r.id), ['r9'])
+  assert.deepEqual(result.people, ['Alex'])
+  assert.deepEqual(migrateSaved({}), {})
+  const current = { version: 2, me: 'Sam', tools: [fake] }
+  assert.deepEqual(migrateSaved(current), current)
+})
+test('lending records who has a tool, books ahead, and refuses overlaps and bad input', () => {
+  const today = '2027-01-10'
+  const existing: BorrowRequest[] = []
+  const now = newLoan(tool, { toolId: 'a', borrower: ' Alex ', start: today, end: '2027-01-12' }, existing, today, 'n1')
+  assert.deepEqual(now.request, { id: 'n1', toolId: 'a', borrower: 'Alex', start: today, end: '2027-01-12', status: 'checked_out' })
+  const later = newLoan(tool, { toolId: 'a', borrower: 'Sam', start: '2027-01-20', end: '2027-01-22' }, [now.request!], today, 'n2')
+  assert.equal(later.request?.status, 'approved')
+  assert.match(newLoan(tool, { toolId: 'a', borrower: 'Sam', start: '2027-01-12', end: '2027-01-13' }, [now.request!], today, 'n3').error, /overlap/)
+  assert.match(newLoan(tool, { toolId: 'a', borrower: '', start: today, end: today }, existing, today, 'n4').error, /who is borrowing/i)
+  assert.match(newLoan(tool, { toolId: 'a', borrower: 'Sam', start: '2027-01-01', end: today }, existing, today, 'n5').error, /past/)
+  assert.match(newLoan({ ...tool, sharing: false }, { toolId: 'a', borrower: 'Sam', start: today, end: today }, existing, today, 'n6').error, /Available to lend/)
+  assert.match(newLoan(undefined, { toolId: 'x', borrower: 'Sam', start: today, end: today }, existing, today, 'n7').error, /Choose a tool/)
+  assert.equal(canAct(later.request!, tool, 'Rob', 'cancel'), true)
+})
+test('your name must be present and short', () => {
+  assert.deepEqual(validateMyName('  Rob  Braine '), { name: 'Rob Braine', error: '' })
+  assert.match(validateMyName('   ').error, /enter your name/i)
+  assert.match(validateMyName('x'.repeat(31)).error, /30/)
 })

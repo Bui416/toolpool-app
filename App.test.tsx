@@ -1,0 +1,186 @@
+import React from 'react'
+import { Alert, Linking } from 'react-native'
+import { act, fireEvent, render, screen } from '@testing-library/react-native'
+import App from './App'
+
+jest.mock('expo-file-system', () => {
+  const store: Record<string, string> = {}
+  const join = (parts: unknown[]) => parts.map(p => (typeof p === 'string' ? p : (p as { uri: string }).uri)).reduce((a, b) => (a.endsWith('/') ? a + b : `${a}/${b}`))
+  class File {
+    uri: string
+    constructor(...parts: unknown[]) { this.uri = join(parts) }
+    get exists() { return this.uri in store }
+    create() { store[this.uri] = store[this.uri] ?? '' }
+    textSync() { return store[this.uri] }
+    writeSync(content: string) { store[this.uri] = content }
+    copySync(to: File) { store[to.uri] = store[this.uri] ?? '' }
+    delete() { delete store[this.uri] }
+  }
+  class Directory {
+    uri: string
+    exists = true
+    constructor(...parts: unknown[]) { this.uri = join(parts).replace(/\/?$/, '/') }
+    create() {}
+    list() { return [] }
+  }
+  return { File, Directory, Paths: { document: new Directory('file:///docs/') }, __reset: () => { for (const key of Object.keys(store)) delete store[key] } }
+})
+
+jest.mock('react-native-safe-area-context', () => require('react-native-safe-area-context/jest/mock').default)
+
+jest.mock('expo-image-picker', () => ({
+  requestCameraPermissionsAsync: jest.fn(async () => ({ granted: true })),
+  launchCameraAsync: jest.fn(),
+  launchImageLibraryAsync: jest.fn(async () => ({
+    canceled: false,
+    assets: [
+      { uri: 'file:///tool.jpg', mimeType: 'image/jpeg', fileName: 'tool.jpg', fileSize: 1000 },
+      { uri: 'file:///tool2.heic', mimeType: 'image/heic', fileName: 'tool2.heic', fileSize: 1000 },
+    ],
+  })),
+}))
+
+beforeEach(() => (jest.requireMock('expo-file-system') as { __reset: () => void }).__reset())
+afterEach(() => jest.restoreAllMocks())
+
+const welcome = async (name = 'Rob') => {
+  await fireEvent.changeText(screen.getByLabelText('What should we call you?'), name)
+  await fireEvent.press(screen.getByText('Get started'))
+}
+const addTool = async (name: string) => {
+  await fireEvent.press(screen.getByText('Add Tool'))
+  await fireEvent.press(await screen.findByText('Skip for now and enter details by hand'))
+  await fireEvent.changeText(await screen.findByLabelText('Tool name *'), name)
+  await fireEvent.changeText(screen.getByLabelText('Add your first location'), 'Mississauga')
+  await fireEvent.press(screen.getByText('Add location'))
+  await fireEvent.press(screen.getByText('Add tool'))
+}
+
+test('the app starts empty and asks for your name', async () => {
+  await render(<App />)
+  expect(screen.queryByText(/demo/i)).toBeNull()
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {})
+  await fireEvent.press(screen.getByText('Get started'))
+  expect(alert).toHaveBeenCalledWith('Your name', expect.stringMatching(/name/i))
+  await welcome('Rob')
+  expect(await screen.findByText(/Good to see you, Rob/)).toBeTruthy()
+  expect(screen.getByText('Your shed is empty')).toBeTruthy()
+})
+
+test('Add Tool starts with a photo, then the details, and the tool lands in your shed', async () => {
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {})
+  await render(<App />)
+  await welcome()
+  await fireEvent.press(screen.getByText('Add Tool'))
+  expect(await screen.findByText('Start with a photo')).toBeTruthy()
+
+  await fireEvent.press(screen.getByText('Choose from library'))
+  expect(await screen.findByLabelText('Selected tool photo 1')).toBeTruthy()
+  expect(screen.getByLabelText('Selected tool photo 2')).toBeTruthy()
+  expect(screen.getByText('Tool details')).toBeTruthy()
+
+  await fireEvent.press(screen.getByLabelText('Remove photo 2'))
+  expect(screen.queryByLabelText('Selected tool photo 2')).toBeNull()
+  await fireEvent.press(screen.getByText('Add more photos'))
+  expect(await screen.findByLabelText('Selected tool photo 2')).toBeTruthy()
+
+  await fireEvent.changeText(screen.getByLabelText('Tool name *'), 'Test saw')
+  await fireEvent.changeText(screen.getByLabelText('Add your first location'), 'Mississauga')
+  await fireEvent.press(screen.getByText('Add location'))
+  await fireEvent.press(screen.getByText('Add tool'))
+
+  expect(alert).toHaveBeenCalledWith('Added to your shed', expect.stringContaining('Test saw'))
+  expect(await screen.findByText('Test saw')).toBeTruthy()
+  expect(screen.getByLabelText('Test saw')).toBeTruthy()
+})
+
+test('the photo step can be skipped', async () => {
+  await render(<App />)
+  await welcome()
+  await fireEvent.press(screen.getByText('Add Tool'))
+  await fireEvent.press(await screen.findByText('Skip for now and enter details by hand'))
+  expect(await screen.findByText('Tool details')).toBeTruthy()
+})
+
+test('lending a tool puts it on the Lending list, and returning it moves it to past loans', async () => {
+  await render(<App />)
+  await welcome()
+  await addTool('Test saw')
+  await fireEvent.press(await screen.findByLabelText('Test saw, in Mississauga'))
+  await fireEvent.changeText(screen.getByLabelText('Who is borrowing it?'), 'Alex')
+  await fireEvent.press(screen.getByRole('button', { name: 'Lend this tool' }))
+
+  expect(await screen.findByText('BORROWER: ALEX')).toBeTruthy()
+  expect(screen.getByText('On loan')).toBeTruthy()
+  await fireEvent.press(screen.getByText('Mark returned'))
+  expect(await screen.findByText('Past loans')).toBeTruthy()
+  expect(screen.getByText('returned')).toBeTruthy()
+})
+
+test('a tool that is out on loan cannot be lent again for overlapping dates', async () => {
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {})
+  await render(<App />)
+  await welcome()
+  await addTool('Test saw')
+  await fireEvent.press(await screen.findByLabelText('Test saw, in Mississauga'))
+  await fireEvent.changeText(screen.getByLabelText('Who is borrowing it?'), 'Alex')
+  await fireEvent.press(screen.getByRole('button', { name: 'Lend this tool' }))
+  await fireEvent.press(screen.getByText('My Tools'))
+  await fireEvent.press(await screen.findByLabelText('Test saw, in Mississauga'))
+  await fireEvent.changeText(screen.getByLabelText('Who is borrowing it?'), 'Sam')
+  await fireEvent.press(screen.getByRole('button', { name: 'Lend this tool' }))
+  expect(alert).toHaveBeenCalledWith('Cannot lend this tool', expect.stringMatching(/overlap/))
+})
+
+test('the build number is shown on My Circle', async () => {
+  await render(<App />)
+  await welcome()
+  await fireEvent.press(screen.getByText('My Circle'))
+  expect(screen.getByText(/Build 7/)).toBeTruthy()
+})
+
+test('inviting a neighbour opens Mail with the invitation, and it is still there after the app restarts', async () => {
+  const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(true)
+  const first = await render(<App />)
+  await welcome()
+  await fireEvent.press(screen.getByText('My Circle'))
+  await fireEvent.changeText(screen.getByLabelText('Neighbour’s name'), 'Alex')
+  await fireEvent.changeText(screen.getByLabelText('Email or mobile number'), 'alex@example.com')
+  await fireEvent.press(screen.getByText('Send invitation'))
+  expect(open).toHaveBeenCalledWith(expect.stringMatching(/^mailto:alex@example\.com\?subject=.*Hi%20Alex.*toolpool-site%2Fget\.html$/))
+  expect(await screen.findByText('Alex · invited')).toBeTruthy()
+  await first.unmount()
+
+  await render(<App />)
+  expect(await screen.findByText(/Good to see you, Rob/)).toBeTruthy()
+  await fireEvent.press(screen.getByText('My Circle'))
+  expect(await screen.findByText('Alex · invited')).toBeTruthy()
+  await fireEvent.press(screen.getByLabelText('Add Alex to my circle'))
+  expect(await screen.findByText('Alex · joined')).toBeTruthy()
+  expect(screen.getByLabelText('Remove Alex from my circle')).toBeTruthy()
+})
+
+test('a bad contact is rejected and nothing is opened', async () => {
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {})
+  const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(true)
+  open.mockClear()
+  await render(<App />)
+  await welcome()
+  await fireEvent.press(screen.getByText('My Circle'))
+  await fireEvent.changeText(screen.getByLabelText('Neighbour’s name'), 'Alex')
+  await fireEvent.changeText(screen.getByLabelText('Email or mobile number'), 'nope')
+  await fireEvent.press(screen.getByText('Send invitation'))
+  expect(alert).toHaveBeenCalledWith('Check the invitation', expect.stringMatching(/valid email/))
+  expect(open).not.toHaveBeenCalled()
+})
+
+test('erasing all data returns to the welcome screen', async () => {
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {})
+  await render(<App />)
+  await welcome()
+  await fireEvent.press(screen.getByText('My Circle'))
+  await fireEvent.press(screen.getByText('Erase all my data'))
+  const buttons = alert.mock.calls[0][2] as { text: string; onPress?: () => void }[]
+  await act(async () => { buttons.find(b => b.text === 'Erase everything')?.onPress?.() })
+  expect(await screen.findByText('Get started')).toBeTruthy()
+})
