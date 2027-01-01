@@ -1,9 +1,24 @@
 import { test } from 'node:test'
 import { strict as assert } from 'node:assert'
-import { addBox, addLocation, addPhotos, areaOptions, boxFromDrag, canAct, cropRect, filterTools, fitPhoto, hasConflict, inviteMessage, inviteUrl, MAX_PHOTOS, MAX_SPLIT, migrateSaved, newLoan, parseSaved, removeLocation, saveBatch, saveTool, toStored, validateDates, validateInvite, validateMyName, validatePickedPhoto, type BorrowRequest, type Invitation, type Location, type Tool } from './rules.ts'
+import { addBox, addLocation, addPhotos, areaOptions, boxFromDrag, canAct, cropRect, filterTools, fitPhoto, hasConflict, inviteMessage, inviteUrl, MAX_PHOTOS, MAX_SPLIT, migrateSaved, newLoan, parseSaved, removeLocation, reviewPayload, saveBatch, saveTool, toStored, validateDates, validateInvite, validateMyName, validatePickedPhoto, wantsReview, type BorrowRequest, type Invitation, type Location, type Tool } from './rules.ts'
 const tool: Tool = { id: 'a', name: 'Drill', owner: 'Rob', category: 'Power tools', brand: '', model: '', condition: 'Good', description: 'Useful for shelves', accessories: '', photos: [], sharing: true, location: 'Mississauga' }
 const request: BorrowRequest = { id: '1', toolId: 'a', borrower: 'Mike', start: '2027-01-02', end: '2027-01-04', status: 'pending' }
 const robPlaces: Location[] = [{ id: 'l1', owner: 'Rob', name: 'Mississauga' }, { id: 'l2', owner: 'Rob', name: 'Blue Mountain' }]
+test('a tool only leaves the phone when the person chose to share, and the payload carries no contacts', () => {
+  assert.equal(wantsReview(undefined), false)
+  assert.equal(wantsReview(false), false)
+  assert.equal(wantsReview(true), true)
+  const payload = reviewPayload({ ...tool, name: '  Drill ' }, 'Rob', Array(9).fill('abc'))
+  assert.equal(payload.consent, true)
+  assert.equal(payload.name, 'Drill')
+  assert.equal(payload.photos.length, MAX_PHOTOS)
+  assert.deepEqual(Object.keys(payload).sort(), ['accessories', 'brand', 'category', 'condition', 'consent', 'description', 'location', 'model', 'name', 'photos', 'submitter'])
+})
+test('the sharing choice is saved and reloaded', () => {
+  const state = { me: 'Rob', share: true, tools: [], locations: [], requests: [], people: [], invitations: [] }
+  assert.equal(parseSaved(JSON.stringify(toStored(state, 'file:///docs/')), 'file:///docs/').share, true)
+  assert.equal(parseSaved(JSON.stringify({ version: 2, me: 'Rob' }), 'file:///docs/').share, undefined)
+})
 test('adding a tool requires a name and only allows the current owner', () => {
   const draft = { ...tool, id: '', name: '  Saw  ' }
   assert.equal(saveTool([], draft, 'Rob', 'new').tools[0].name, 'Saw')

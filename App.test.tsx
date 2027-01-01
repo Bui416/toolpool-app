@@ -26,6 +26,8 @@ jest.mock('expo-file-system', () => {
   return { File, Directory, Paths: { document: new Directory('file:///docs/') }, __reset: () => { for (const key of Object.keys(store)) delete store[key] } }
 })
 
+jest.mock('./submit', () => ({ sendForReview: jest.fn(async () => true) }))
+
 jest.mock('react-native-safe-area-context', () => require('react-native-safe-area-context/jest/mock').default)
 
 jest.mock('expo-image-manipulator', () => {
@@ -214,6 +216,31 @@ test('a bad contact is rejected and nothing is opened', async () => {
   await fireEvent.press(screen.getByText('Send invitation'))
   expect(alert).toHaveBeenCalledWith('Check the invitation', expect.stringMatching(/valid email/))
   expect(open).not.toHaveBeenCalled()
+})
+
+test('new tools are only sent for review after the person turns sharing on', async () => {
+  const send = jest.requireMock('./submit').sendForReview as jest.Mock
+  send.mockClear()
+  jest.spyOn(Alert, 'alert').mockImplementation(() => {})
+  await render(<App />)
+  await welcome()
+  await addTool('Drill')
+  expect(send).not.toHaveBeenCalled()
+})
+
+test('with sharing turned on at the welcome screen, a new tool is sent for review', async () => {
+  const send = jest.requireMock('./submit').sendForReview as jest.Mock
+  send.mockClear()
+  jest.spyOn(Alert, 'alert').mockImplementation(() => {})
+  await render(<App />)
+  await fireEvent(screen.getByLabelText('Share new tools with ToolPool for review'), 'valueChange', true)
+  await welcome()
+  await addTool('Saw')
+  expect(send).toHaveBeenCalledTimes(1)
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({ name: 'Saw', owner: 'Rob', location: 'Mississauga' }), 'Rob')
+  await fireEvent.press(screen.getByText('My Circle'))
+  await fireEvent(screen.getByLabelText('Share new tools with ToolPool for review'), 'valueChange', false)
+  expect(screen.getByLabelText('Share new tools with ToolPool for review').props.value).toBe(false)
 })
 
 test('erasing all data returns to the welcome screen', async () => {

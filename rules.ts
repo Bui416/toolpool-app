@@ -126,7 +126,17 @@ export function inviteUrl(method: 'email' | 'text', contact: string, message: st
     : `sms:${contact}${platform === 'android' ? '?' : '&'}body=${encodeURIComponent(message)}`
 }
 
-export type SavedState = { version: number; me: string; tools: Tool[]; locations: Location[]; requests: BorrowRequest[]; people: string[]; invitations: Invitation[] }
+export type SavedState = { version: number; me: string; share?: boolean; tools: Tool[]; locations: Location[]; requests: BorrowRequest[]; people: string[]; invitations: Invitation[] }
+
+export const REVIEW_URL = 'https://toolpool-api-b416.azurewebsites.net/api/submit'
+// Only the person's own choice (share === true) ever lets a tool leave the phone.
+export const wantsReview = (share: boolean | undefined) => share === true
+export function reviewPayload(tool: Pick<Tool, 'name' | 'brand' | 'model' | 'category' | 'condition' | 'description' | 'accessories' | 'location'>, submitter: string, photos: string[]) {
+  return {
+    consent: true as const, submitter, name: tool.name.trim(), brand: tool.brand, model: tool.model, category: tool.category,
+    condition: tool.condition, description: tool.description, accessories: tool.accessories, location: tool.location, photos: photos.slice(0, MAX_PHOTOS),
+  }
+}
 const withBase = (base: string) => (base.endsWith('/') ? base : `${base}/`)
 export const SAVED_VERSION = 2
 // Saved photo paths are relative to the app's documents folder because the full path changes when the app is updated.
@@ -142,6 +152,7 @@ export function parseSaved(text: string, base: string): Partial<SavedState> {
     const out: Partial<SavedState> = {}
     if (typeof raw.version === 'number') out.version = raw.version
     if (typeof raw.me === 'string') out.me = raw.me
+    if (typeof raw.share === 'boolean') out.share = raw.share
     if (Array.isArray(raw.tools)) out.tools = raw.tools.map((t: Tool) => ({ ...t, photos: (Array.isArray(t.photos) ? t.photos : []).map(p => (p.startsWith('photos/') ? root + p : p)) }))
     if (Array.isArray(raw.locations)) out.locations = raw.locations
     if (Array.isArray(raw.requests)) out.requests = raw.requests

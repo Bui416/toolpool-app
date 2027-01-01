@@ -29,6 +29,14 @@ Sharing a shed between different people's phones needs accounts and a server, wh
 
 Run `npm run typecheck`, `npm test` (rules, Node.js 22.18 or newer) and `npm run test:ui` (screens, Jest) to check the code. Use a supported stable Node.js release; prerelease versions may not be supported by Expo.
 
+## Optional review sharing
+
+Off by default. If a person turns on "Share new tools with ToolPool for review" (welcome screen or My Circle), each new tool is sent to a small review server in [server/](server) (Azure App Service plus Blob Storage). The owner reviews them at `/review` (password protected).
+
+- The server needs three settings, none of which belong in git: `STORAGE_CONNECTION`, `APP_KEY`, `REVIEW_PASSWORD`. The local copies live in `ToolPool-keys\SERVER-INFO.txt`.
+- The iPhone build reads the same key from `EXPO_PUBLIC_TOOLPOOL_KEY` at build time (`export EXPO_PUBLIC_TOOLPOOL_KEY=...` before `expo prebuild`). Without it the app never sends anything.
+- Deploy: `cd server; npm install --omit=dev`, zip the folder, then `az webapp deploy -g toolpool-rg -n toolpool-api-b416 --src-path server.zip --type zip`. Keep `SCM_DO_BUILD_DURING_DEPLOYMENT=false`.
+
 ## Android APK
 
 The same code builds for Android (package `com.robbraine.toolpool`). On Windows, build from a short folder such as `C:\t`, because the C++ build fails on paths over 260 characters. The steps used:
